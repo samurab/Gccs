@@ -61,22 +61,31 @@ public sealed class AiOutputPostgresTests : IClassFixture<WebApplicationFactory<
         var connection = Environment.GetEnvironmentVariable("GCCS_TEST_POSTGRES_CONNECTION")!;
         var options = new DbContextOptionsBuilder<GccsDbContext>().UseGccsPostgres(connection).Options;
         var tenant = Guid.NewGuid(); var actor = Guid.NewGuid(); var expired = Guid.NewGuid(); var current = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
         await using var db = new GccsDbContext(options);
         await PostgresTestDatabase.MigrateAsync(db);
+        // Keep the fixture private to this transaction and hold the row lock through the archive save.
+        await using var transaction = await db.Database.BeginTransactionAsync();
         db.Tenants.Add(Tenant(tenant));
         db.AssistantAnswers.AddRange(
-            Answer(expired, tenant, actor, DateTimeOffset.UtcNow.AddMinutes(-1)),
-            Answer(current, tenant, actor, DateTimeOffset.UtcNow.AddDays(30)));
+            Answer(expired, tenant, actor, now.AddMinutes(-1)),
+            Answer(current, tenant, actor, now.AddDays(30)));
         await db.SaveChangesAsync();
-        try
-        {
-            var archived = await new EfAiOutputRetentionRepository(db).ArchiveExpiredAsync(DateTimeOffset.UtcNow, 100);
-            Assert.Equal(expired, Assert.Single(archived).AnswerId);
-            Assert.Equal(AiOutputReviewState.Archived, (await db.AssistantAnswers.SingleAsync(x => x.Id == expired)).ReviewState);
-            Assert.Equal(AiOutputReviewState.Draft, (await db.AssistantAnswers.SingleAsync(x => x.Id == current)).ReviewState);
-            Assert.Single(await db.AssistantOutputReviews.Where(x => x.AnswerId == expired).ToArrayAsync());
-        }
-        finally { await CleanupAsync(options, tenant); }
+        db.ChangeTracker.Clear();
+
+        var archived = await new EfAiOutputRetentionRepository(db).ArchiveExpiredAsync(now, 100);
+
+        Assert.Equal(expired, Assert.Single(archived).AnswerId);
+        Assert.Equal(AiOutputReviewState.Archived,
+            (await db.AssistantAnswers.AsNoTracking().SingleAsync(x => x.Id == expired)).ReviewState);
+        Assert.Equal(AiOutputReviewState.Draft,
+            (await db.AssistantAnswers.AsNoTracking().SingleAsync(x => x.Id == current)).ReviewState);
+        var review = Assert.Single(await db.AssistantOutputReviews.AsNoTracking()
+            .Where(x => x.TenantId == tenant).ToArrayAsync());
+        Assert.Equal(expired, review.AnswerId);
+        Assert.Equal(AiOutputReviewState.Draft, review.PreviousState);
+        Assert.Equal(AiOutputReviewState.Archived, review.NewState);
+        await transaction.RollbackAsync();
     }
 
     [PostgresFact]
@@ -86,11 +95,13 @@ public sealed class AiOutputPostgresTests : IClassFixture<WebApplicationFactory<
         var connection = Environment.GetEnvironmentVariable("GCCS_TEST_POSTGRES_CONNECTION")!;
         var options = new DbContextOptionsBuilder<GccsDbContext>().UseGccsPostgres(connection).Options;
         var tenant = Guid.NewGuid(); var actor = Guid.NewGuid(); var expired = Guid.NewGuid();
+        // Both test workers share a cutoff ahead of the wall clock used by other test hosts.
+        var now = DateTimeOffset.UtcNow.AddDays(1);
         await using (var seed = new GccsDbContext(options))
         {
             await PostgresTestDatabase.MigrateAsync(seed);
             seed.Tenants.Add(Tenant(tenant));
-            seed.AssistantAnswers.Add(Answer(expired, tenant, actor, DateTimeOffset.UtcNow.AddMinutes(-1)));
+            seed.AssistantAnswers.Add(Answer(expired, tenant, actor, now.AddMinutes(-1)));
             await seed.SaveChangesAsync();
         }
         try
@@ -99,12 +110,12 @@ public sealed class AiOutputPostgresTests : IClassFixture<WebApplicationFactory<
             await using var secondDb = new GccsDbContext(options);
             await using var firstTransaction = await firstDb.Database.BeginTransactionAsync();
             var first = await new EfAiOutputRetentionRepository(firstDb)
-                .ArchiveExpiredAsync(DateTimeOffset.UtcNow, 100);
+                .ArchiveExpiredAsync(now, 100);
             Assert.Equal(expired, Assert.Single(first).AnswerId);
 
             await using var secondTransaction = await secondDb.Database.BeginTransactionAsync();
             var second = await new EfAiOutputRetentionRepository(secondDb)
-                .ArchiveExpiredAsync(DateTimeOffset.UtcNow, 100);
+                .ArchiveExpiredAsync(now, 100);
             Assert.Empty(second);
             await secondTransaction.RollbackAsync();
             await firstTransaction.CommitAsync();
