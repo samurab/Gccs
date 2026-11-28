@@ -33,11 +33,11 @@ public sealed class EfDemoRequestRepository(
             .Select(request => new DemoRequestOperationsItem(
                 request.Id, request.FirstName, request.LastName, request.Email, request.Phone, request.Company,
                 request.ReferralSource, request.EmployeeCount, request.Message, request.PreferredStartAt, request.PreferredTimeZone, request.ReceivedAt,
-                dbContext.DemoRequestDeliveries.Where(d => d.DemoRequestId == request.Id && d.DeliveryKind == "InternalNotification").Select(d => d.Status).Single(),
-                dbContext.DemoRequestDeliveries.Where(d => d.DemoRequestId == request.Id && d.DeliveryKind == "InternalNotification").Select(d => d.AttemptCount).Single(),
-                dbContext.DemoRequestDeliveries.Where(d => d.DemoRequestId == request.Id && d.DeliveryKind == "InternalNotification").Select(d => d.NextAttemptAt).Single(),
-                dbContext.DemoRequestDeliveries.Where(d => d.DemoRequestId == request.Id && d.DeliveryKind == "InternalNotification").Select(d => d.SentAt).Single(),
-                dbContext.DemoRequestDeliveries.Where(d => d.DemoRequestId == request.Id && d.DeliveryKind == "InternalNotification").Select(d => d.FailureCode).Single(),
+                dbContext.DemoRequestDeliveries.Where(d => d.DemoRequestId == request.Id && d.DeliveryKind == "InternalNotification").Select(d => d.Status).SingleOrDefault() ?? "NotQueued",
+                dbContext.DemoRequestDeliveries.Where(d => d.DemoRequestId == request.Id && d.DeliveryKind == "InternalNotification").Select(d => (int?)d.AttemptCount).SingleOrDefault() ?? 0,
+                dbContext.DemoRequestDeliveries.Where(d => d.DemoRequestId == request.Id && d.DeliveryKind == "InternalNotification").Select(d => d.NextAttemptAt).SingleOrDefault(),
+                dbContext.DemoRequestDeliveries.Where(d => d.DemoRequestId == request.Id && d.DeliveryKind == "InternalNotification").Select(d => d.SentAt).SingleOrDefault(),
+                dbContext.DemoRequestDeliveries.Where(d => d.DemoRequestId == request.Id && d.DeliveryKind == "InternalNotification").Select(d => d.FailureCode).SingleOrDefault(),
                 dbContext.DemoRequestDeliveries.Where(d => d.DemoRequestId == request.Id && d.DeliveryKind == "RequesterAcknowledgement").Select(d => d.Status).SingleOrDefault() ?? "NotQueued",
                 dbContext.DemoAppointments.Where(a => a.DemoRequestId == request.Id).Select(a => a.Status).SingleOrDefault() ?? "Requested",
                 dbContext.DemoAppointments.Where(a => a.DemoRequestId == request.Id).Select(a => (DateTimeOffset?)a.ConfirmedStartAt).SingleOrDefault(),
@@ -109,13 +109,17 @@ public sealed class EfDemoRequestRepository(
                 request.FirstName,
                 request.LastName,
                 request.Company,
-                request.PreferredStartAt!.Value,
+                // Older confirmed requests can lack an original requested time.
+                (request.PreferredStartAt ?? dbContext.DemoAppointments
+                    .Where(appointment => appointment.DemoRequestId == request.Id)
+                    .Select(appointment => (DateTimeOffset?)appointment.ConfirmedStartAt)
+                    .SingleOrDefault())!.Value,
                 request.PreferredTimeZone,
                 request.ReceivedAt,
                 dbContext.DemoRequestDeliveries
                     .Where(delivery => delivery.DemoRequestId == request.Id && delivery.DeliveryKind == "InternalNotification")
                     .Select(delivery => delivery.Status)
-                    .Single(),
+                    .SingleOrDefault() ?? "NotQueued",
                 dbContext.DemoAppointments.Where(appointment => appointment.DemoRequestId == request.Id).Select(appointment => appointment.Status).SingleOrDefault() ?? "Requested",
                 dbContext.DemoAppointments.Where(appointment => appointment.DemoRequestId == request.Id).Select(appointment => (DateTimeOffset?)appointment.ConfirmedStartAt).SingleOrDefault(),
                 dbContext.DemoAppointments.Where(appointment => appointment.DemoRequestId == request.Id).Select(appointment => (DateTimeOffset?)appointment.ConfirmedEndAt).SingleOrDefault(),
