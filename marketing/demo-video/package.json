@@ -28,13 +28,13 @@
     "validate": "npm run narration:validate:strict && npm run media:validate -- --require-render"
   },
   "dependencies": {
-    "@remotion/captions": "4.0.503",
-    "@remotion/cli": "4.0.503",
-    "@remotion/media": "4.0.503",
-    "@remotion/transitions": "4.0.503",
+    "@remotion/captions": "4.0.540",
+    "@remotion/cli": "4.0.540",
+    "@remotion/media": "4.0.540",
+    "@remotion/transitions": "4.0.540",
     "react": "19.2.7",
     "react-dom": "19.2.7",
-    "remotion": "4.0.503"
+    "remotion": "4.0.540"
   },
   "devDependencies": {
     "@playwright/test": "1.61.0",
