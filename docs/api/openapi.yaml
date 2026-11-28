@@ -3206,35 +3206,41 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /api/reports:
+  /api/reports/recent:
     get:
       tags:
         - Reports
-      summary: List generated reports
+      summary: List recent generated reports
       operationId: listReports
+      description: >
+        Returns recent report history for the current tenant, newest first.
+        Requires the ViewReports permission.
       parameters:
-        - $ref: "#/components/parameters/Page"
-        - $ref: "#/components/parameters/PageSize"
-        - name: type
+        - name: limit
           in: query
+          description: Maximum number of reports to return.
           schema:
-            $ref: "#/components/schemas/ReportType"
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 25
       responses:
         "200":
-          description: Paged reports.
+          description: Recent reports. Returns an empty array when there are no matching reports.
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: "#/components/schemas/PagedResult"
-                  - type: object
-                    properties:
-                      items:
-                        type: array
-                        items:
-                          $ref: "#/components/schemas/Report"
+                type: array
+                items:
+                  $ref: "#/components/schemas/ReportHistoryItem"
+        "400":
+          $ref: "#/components/responses/ValidationError"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/reports:
     post:
       tags:
         - Reports
@@ -8553,6 +8559,44 @@ components:
             - string
             - "null"
           format: date-time
+
+    ReportHistoryItem:
+      type: object
+      required: [id, tenantId, type, status, title, generatedAt, generatedByUserId, disclaimer]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [ComplianceStatus, CmmcReadiness, SprsReadiness, SubcontractorCompliance, LaborCompliance]
+        status:
+          $ref: "#/components/schemas/ReportStatus"
+        title:
+          type: string
+        generatedAt:
+          type: string
+          format: date-time
+        generatedByUserId:
+          type: string
+          format: uuid
+        archivedAt:
+          type: [string, "null"]
+          format: date-time
+        archivedByUserId:
+          type: [string, "null"]
+          format: uuid
+        archiveReason:
+          type: [string, "null"]
+        classification:
+          anyOf:
+            - $ref: "#/components/schemas/SspNarrativeClassification"
+            - type: "null"
+        disclaimer:
+          type: string
 
     ComplianceStatusReport:
       type: object
