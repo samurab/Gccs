@@ -776,6 +776,62 @@ public sealed class DemoRequestTests : IClassFixture<WebApplicationFactory<Progr
 
     [PostgresFact]
     [Trait("Category", "PostgresIntegration")]
+    public async Task Inbox_and_calendar_include_confirmed_requests_without_requested_time_or_internal_delivery()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("GCCS_TEST_POSTGRES_CONNECTION")!;
+        var options = new DbContextOptionsBuilder<GccsDbContext>().UseGccsPostgres(connectionString).Options;
+        await using var db = new GccsDbContext(options);
+        await PostgresTestDatabase.MigrateAsync(db);
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var receivedAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var start = receivedAt.AddDays(2);
+        var legacyRequest = new DemoRequestEntity
+        {
+            Id = Guid.NewGuid(), FirstName = "Avery", LastName = "Ng", Company = "Northstar Systems",
+            Email = "avery@example.com", ConsentNoticeVersion = DemoRequestService.ConsentNoticeVersion,
+            DeduplicationKey = Guid.NewGuid().ToString("N"), ReceivedAt = receivedAt
+        };
+        db.DemoRequests.Add(legacyRequest);
+        db.DemoAppointments.Add(new DemoAppointmentEntity
+        {
+            Id = Guid.NewGuid(), DemoRequestId = legacyRequest.Id, Status = "Confirmed",
+            ConfirmedStartAt = start, ConfirmedEndAt = start.AddMinutes(30), ConfirmedTimeZone = "America/New_York",
+            DurationMinutes = 30, HostUserId = Guid.NewGuid(), ConfirmedByUserId = Guid.NewGuid(),
+            MeetingMethod = "ConnectionDetailsToFollow", ConfirmedAt = receivedAt, UpdatedAt = receivedAt
+        });
+        await db.SaveChangesAsync();
+
+        var repository = new EfDemoRequestRepository(db);
+        var currentRequest = CreateRecord(Guid.NewGuid(), Guid.NewGuid().ToString("N")) with
+        {
+            ReceivedAt = receivedAt.AddSeconds(1), PreferredStartAt = start.AddHours(1)
+        };
+        await repository.CreateIfNewAsync(currentRequest);
+
+        var inbox = await repository.ListAsync(1, 100);
+        var legacyItem = Assert.Single(inbox.Items, item => item.Id == legacyRequest.Id);
+        Assert.Equal("NotQueued", legacyItem.DeliveryStatus);
+        Assert.Equal(0, legacyItem.DeliveryAttemptCount);
+        Assert.Null(legacyItem.PreferredStartAt);
+        Assert.Equal(start, legacyItem.ConfirmedStartAt);
+        Assert.Equal("Queued", Assert.Single(inbox.Items, item => item.Id == currentRequest.Id).DeliveryStatus);
+
+        var calendar = await repository.ListCalendarAsync(start, start.AddHours(2));
+        var legacyAppointment = Assert.Single(calendar, item => item.Id == legacyRequest.Id);
+        Assert.Equal("NotQueued", legacyAppointment.DeliveryStatus);
+        Assert.Equal("Confirmed", legacyAppointment.SchedulingStatus);
+        Assert.Equal(start, legacyAppointment.ConfirmedStartAt);
+        Assert.Equal(start, legacyAppointment.PreferredStartAt);
+        var currentAppointment = Assert.Single(calendar, item => item.Id == currentRequest.Id);
+        Assert.Equal("Queued", currentAppointment.DeliveryStatus);
+        Assert.Equal("Requested", currentAppointment.SchedulingStatus);
+        Assert.Equal(start.AddHours(1), currentAppointment.PreferredStartAt);
+        Assert.Null(currentAppointment.ConfirmedStartAt);
+        await transaction.RollbackAsync();
+    }
+
+    [PostgresFact]
+    [Trait("Category", "PostgresIntegration")]
     public async Task Concurrent_same_host_confirmations_persist_one_appointment_event_and_outbox_record()
     {
         var connectionString = Environment.GetEnvironmentVariable("GCCS_TEST_POSTGRES_CONNECTION")!;
