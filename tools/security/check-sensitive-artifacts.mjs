@@ -7,9 +7,12 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import retainedDatabaseArtifact from "./retained-database-artifact.json" with { type: "json" };
+
 const forbiddenSuffixes = [".dump", ".backup", ".bak", ".sqlite", ".sqlite3"];
 const databaseSignatures = [Buffer.from("PGDMP"), Buffer.from("SQLite format 3\0")];
 const gitOutputBufferBytes = 64 * 1024 * 1024;
+const firstPushBase = "0".repeat(40);
 
 export function isProhibitedArtifactPath(repositoryPath) {
   const normalized = repositoryPath.replaceAll("\\", "/").replace(/^\.\//, "").toLowerCase();
@@ -44,7 +47,7 @@ function introducedCommits(repositoryRoot, baseSha) {
     throw new Error("--changed-since requires a full 40-character Git commit SHA");
   }
 
-  if (/^0+$/.test(baseSha)) {
+  if (baseSha === firstPushBase) {
     return gitOutput(repositoryRoot, ["rev-list", "--reverse", "HEAD"]).trim().split("\n").filter(Boolean);
   }
 
@@ -59,7 +62,9 @@ function introducedCommits(repositoryRoot, baseSha) {
 }
 
 function introducedArtifacts(repositoryRoot, baseSha) {
+  const firstPush = baseSha === firstPushBase;
   const artifacts = new Map();
+  let retainedArtifactSeen = false;
   for (const commit of introducedCommits(repositoryRoot, baseSha)) {
     const changedPaths = nullSeparatedGitLines(repositoryRoot, [
       "diff-tree",
@@ -81,23 +86,41 @@ function introducedArtifacts(repositoryRoot, baseSha) {
       if (!match || match[2] !== "blob" || match[4] !== repositoryPath) {
         continue;
       }
-      artifacts.set(`${match[3]}\0${repositoryPath}`, {
-        blobOid: match[3],
-        commit,
-        repositoryPath,
-      });
+      const blobOid = match[3];
+      // Match the original occurrence before deduplicating repeated path/blob pairs.
+      if (firstPush &&
+          commit === retainedDatabaseArtifact.commit &&
+          repositoryPath === retainedDatabaseArtifact.repositoryPath &&
+          blobOid === retainedDatabaseArtifact.blobOid) {
+        retainedArtifactSeen = true;
+        continue;
+      }
+      artifacts.set(`${blobOid}\0${repositoryPath}`, { blobOid, commit, repositoryPath });
+    }
+  }
+  if (retainedArtifactSeen) {
+    console.log(
+      `Known database backup remains in retained Git history: ${retainedDatabaseArtifact.repositoryPath} at ${retainedDatabaseArtifact.commit}.`,
+    );
+  }
+
+  if (firstPush) {
+    // The pushed snapshot must be clean even when it inherits the historical backup.
+    for (const artifact of allTrackedArtifacts(repositoryRoot, false)) {
+      const key = `${artifact.blobOid}\0${artifact.repositoryPath}`;
+      if (!artifacts.has(key)) artifacts.set(key, artifact);
     }
   }
   return [...artifacts.values()];
 }
 
-function allTrackedArtifacts(repositoryRoot) {
+function allTrackedArtifacts(repositoryRoot, useWorktree = true) {
   return nullSeparatedGitLines(repositoryRoot, ["ls-tree", "-r", "-z", "HEAD"]).flatMap((entry) => {
     const match = /^(\d+) (\w+) ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
     if (!match || match[2] !== "blob") {
       return [];
     }
-    return [{ blobOid: match[3], commit: "HEAD", repositoryPath: match[4], useWorktree: true }];
+    return [{ blobOid: match[3], commit: "HEAD", repositoryPath: match[4], useWorktree }];
   });
 }
 

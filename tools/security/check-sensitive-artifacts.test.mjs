@@ -12,6 +12,11 @@ import {
 } from "./check-sensitive-artifacts.mjs";
 
 const sourceScript = fileURLToPath(new URL("./check-sensitive-artifacts.mjs", import.meta.url));
+const retainedArtifactFile = "retained-database-artifact.json";
+const retainedArtifactSource = fileURLToPath(new URL(`./${retainedArtifactFile}`, import.meta.url));
+const firstPushBase = "0".repeat(40);
+const historicalPath = "historical.bin";
+const syntheticBackup = "PGDMP synthetic test content";
 
 function git(repositoryRoot, args) {
   return execFileSync("git", args, { cwd: repositoryRoot, encoding: "utf8" }).trim();
@@ -23,6 +28,7 @@ function createRepository(t) {
   const scriptDirectory = path.join(repositoryRoot, "tools/security");
   mkdirSync(scriptDirectory, { recursive: true });
   copyFileSync(sourceScript, path.join(scriptDirectory, "check-sensitive-artifacts.mjs"));
+  copyFileSync(retainedArtifactSource, path.join(scriptDirectory, retainedArtifactFile));
   git(repositoryRoot, ["init", "-q", "-b", "main"]);
   git(repositoryRoot, ["config", "user.name", "Security Test"]);
   git(repositoryRoot, ["config", "user.email", "security-test@example.invalid"]);
@@ -30,6 +36,34 @@ function createRepository(t) {
   git(repositoryRoot, ["add", "tools"]);
   git(repositoryRoot, ["commit", "-qm", "baseline"]);
   return repositoryRoot;
+}
+
+function scanChangedSince(repositoryRoot, baseSha) {
+  return spawnSync(
+    process.execPath,
+    [path.join(repositoryRoot, "tools/security/check-sensitive-artifacts.mjs"), "--changed-since", baseSha],
+    { cwd: repositoryRoot, encoding: "utf8" },
+  );
+}
+
+function createRepositoryWithRetainedBackup(t) {
+  const repositoryRoot = createRepository(t);
+  const baseSha = git(repositoryRoot, ["rev-parse", "HEAD"]);
+  writeFileSync(path.join(repositoryRoot, historicalPath), syntheticBackup);
+  git(repositoryRoot, ["add", historicalPath]);
+  git(repositoryRoot, ["commit", "-qm", "add historical backup"]);
+  const commit = git(repositoryRoot, ["rev-parse", "HEAD"]);
+  const blobOid = git(repositoryRoot, ["rev-parse", `${commit}:${historicalPath}`]);
+  const policyPath = path.join("tools/security", retainedArtifactFile);
+  writeFileSync(path.join(repositoryRoot, policyPath), JSON.stringify({ commit, repositoryPath: historicalPath, blobOid }));
+  git(repositoryRoot, ["add", policyPath]);
+  git(repositoryRoot, ["commit", "-qm", "record historical occurrence"]);
+  return { repositoryRoot, baseSha };
+}
+
+function removeFixtureFromTree(repositoryRoot, repositoryPath) {
+  git(repositoryRoot, ["update-index", "--force-remove", "--", repositoryPath]);
+  git(repositoryRoot, ["commit", "-qm", "remove backup from tree"]);
 }
 
 test("rejects database backup directories and native backup suffixes", () => {
@@ -127,6 +161,74 @@ test("CLI scans reachable legacy history for an initial all-zero ref base", (t) 
   assert.equal(result.status, 1);
   assert.match(result.stderr, /initial\.dump/);
   assert.doesNotMatch(result.stderr, /synthetic test content/);
+});
+
+test("first push reports the exact historical backup and accepts a clean tip", (t) => {
+  const { repositoryRoot } = createRepositoryWithRetainedBackup(t);
+  removeFixtureFromTree(repositoryRoot, historicalPath);
+
+  const result = scanChangedSince(repositoryRoot, firstPushBase);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Known database backup remains in retained Git history/);
+  assert.doesNotMatch(result.stdout, /synthetic test content/);
+});
+
+test("first push rejects an inherited backup in the committed tip", (t) => {
+  const { repositoryRoot } = createRepositoryWithRetainedBackup(t);
+  writeFileSync(path.join(repositoryRoot, historicalPath), "ordinary worktree content");
+
+  const result = scanChangedSince(repositoryRoot, firstPushBase);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /historical\.bin at HEAD: native database-backup signature/);
+});
+
+test("first push rejects the same backup reintroduced at the same path", (t) => {
+  const { repositoryRoot } = createRepositoryWithRetainedBackup(t);
+  removeFixtureFromTree(repositoryRoot, historicalPath);
+  git(repositoryRoot, ["add", historicalPath]);
+  git(repositoryRoot, ["commit", "-qm", "reintroduce same backup"]);
+  const reintroduced = git(repositoryRoot, ["rev-parse", "HEAD"]);
+  removeFixtureFromTree(repositoryRoot, historicalPath);
+
+  const result = scanChangedSince(repositoryRoot, firstPushBase);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(`${historicalPath} at ${reintroduced}: native database-backup signature`),
+    result.stderr);
+});
+
+test("first push rejects a copy of the historical backup at a different path", (t) => {
+  const { repositoryRoot } = createRepositoryWithRetainedBackup(t);
+  removeFixtureFromTree(repositoryRoot, historicalPath);
+  copyFileSync(path.join(repositoryRoot, historicalPath), path.join(repositoryRoot, "renamed.bin"));
+  git(repositoryRoot, ["add", "renamed.bin"]);
+  git(repositoryRoot, ["commit", "-qm", "add renamed backup"]);
+
+  const result = scanChangedSince(repositoryRoot, firstPushBase);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /renamed\.bin at .*: native database-backup signature/);
+});
+
+test("first push rejects a new backup added and deleted before the tip", (t) => {
+  const { repositoryRoot } = createRepositoryWithRetainedBackup(t);
+  removeFixtureFromTree(repositoryRoot, historicalPath);
+  writeFileSync(path.join(repositoryRoot, "transient.dump"), "synthetic test content");
+  git(repositoryRoot, ["add", "transient.dump"]);
+  git(repositoryRoot, ["commit", "-qm", "add a new backup"]);
+  removeFixtureFromTree(repositoryRoot, "transient.dump");
+
+  const result = scanChangedSince(repositoryRoot, firstPushBase);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /transient\.dump/);
+});
+
+test("a normal commit range still rejects the historical backup when it is in range", (t) => {
+  const { repositoryRoot, baseSha } = createRepositoryWithRetainedBackup(t);
+  removeFixtureFromTree(repositoryRoot, historicalPath);
+
+  const result = scanChangedSince(repositoryRoot, baseSha);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /historical\.bin/);
+  assert.doesNotMatch(result.stdout, /Known database backup/);
 });
 
 test("CLI fails closed when the comparison base is invalid", (t) => {
