@@ -1,20 +1,29 @@
-import { useEffect, useState } from "react";
+import { MessageCircle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 const hubSpotScriptId = "hs-script-loader";
 const hubSpotScriptUrl = "https://js-na2.hs-scripts.com/247124975.js";
 const preferenceStorageKey = "fedril.hubspot-chat-consent.v1";
+const chatLoadTimeoutMs = 10_000;
 
 type ChatPreference = "accepted" | "declined" | null;
-
-type HubSpotWidget = {
-  refresh: () => void;
-  remove: () => void;
+type ChatState = "closed" | "consent" | "loading" | "ready" | "unavailable";
+type HubSpotConversations = {
+  widget: {
+    load: (options: { widgetOpen: boolean }) => void;
+    open: () => void;
+    remove: () => void;
+    status: () => { loaded: boolean };
+  };
+  on: (event: "widgetLoaded", listener: () => void) => void;
+  off: (event: "widgetLoaded", listener: () => void) => void;
 };
 
 declare global {
   interface Window {
-    HubSpotConversations?: { widget: HubSpotWidget };
+    HubSpotConversations?: HubSpotConversations;
     hsConversationsOnReady?: Array<() => void>;
+    hsConversationsSettings?: { loadImmediately: boolean; disableAttachment: boolean };
   }
 }
 
@@ -42,63 +51,93 @@ function removeHubSpotChat() {
 
 export function HubSpotChat() {
   const [preference, setPreference] = useState<ChatPreference>(readPreference);
-  const [isChoosing, setIsChoosing] = useState(preference === null);
+  const [state, setState] = useState<ChatState>("closed");
+  const launcher = useRef<HTMLButtonElement>(null);
+  const panelHeading = useRef<HTMLHeadingElement>(null);
+  const isPanelOpen = state === "consent" || state === "loading" || state === "unavailable";
 
   useEffect(() => {
-    if (preference !== "accepted") {
+    if (state !== "loading" || preference !== "accepted") {
       return;
     }
 
-    let hasRefreshed = false;
-    const refreshWidget = () => {
-      const widget = window.HubSpotConversations?.widget;
-      if (!widget || hasRefreshed) {
+    let sdk: HubSpotConversations | undefined;
+    const onWidgetLoaded = () => setState("ready");
+    const onUnavailable = () => setState("unavailable");
+    const openWidget = () => {
+      if (sdk || !window.HubSpotConversations) {
         return;
       }
-      hasRefreshed = true;
-      widget.refresh();
+
+      sdk = window.HubSpotConversations;
+      if (sdk.widget.status().loaded) {
+        sdk.widget.open();
+        onWidgetLoaded();
+        return;
+      }
+
+      sdk.on("widgetLoaded", onWidgetLoaded);
+      sdk.widget.load({ widgetOpen: true });
     };
+
+    window.hsConversationsSettings = { loadImmediately: false, disableAttachment: true };
     const readyCallbacks = window.hsConversationsOnReady ?? [];
-    readyCallbacks.push(refreshWidget);
+    readyCallbacks.push(openWidget);
     window.hsConversationsOnReady = readyCallbacks;
 
-    const existingScript = document.getElementById(hubSpotScriptId);
-    if (existingScript) {
-      if (window.HubSpotConversations) {
-        refreshWidget();
-      } else {
-        existingScript.addEventListener("load", refreshWidget, { once: true });
-      }
-    } else {
-      const script = document.createElement("script");
-      script.id = hubSpotScriptId;
-      script.src = hubSpotScriptUrl;
-      script.async = true;
-      script.defer = true;
-      script.addEventListener("load", refreshWidget, { once: true });
-      document.body.append(script);
+    let script = document.getElementById(hubSpotScriptId);
+    const onScriptError = () => {
+      script?.remove();
+      onUnavailable();
+    };
+
+    if (!script) {
+      const loader = document.createElement("script");
+      loader.id = hubSpotScriptId;
+      loader.src = hubSpotScriptUrl;
+      loader.async = true;
+      script = loader;
     }
 
-    return () => {
-      const callbackIndex = window.hsConversationsOnReady?.indexOf(refreshWidget) ?? -1;
-      if (callbackIndex >= 0) {
-        window.hsConversationsOnReady?.splice(callbackIndex, 1);
-      }
-      document.getElementById(hubSpotScriptId)?.removeEventListener("load", refreshWidget);
-    };
-  }, [preference]);
+    script.addEventListener("load", openWidget);
+    script.addEventListener("error", onScriptError);
+    const timeout = window.setTimeout(onUnavailable, chatLoadTimeoutMs);
+    if (!script.isConnected) {
+      document.body.append(script);
+    }
+    openWidget();
 
-  const acceptChat = () => {
-    writePreference("accepted");
-    setPreference("accepted");
-    setIsChoosing(false);
+    return () => {
+      window.clearTimeout(timeout);
+      sdk?.off("widgetLoaded", onWidgetLoaded);
+      const callbackIndex = readyCallbacks.indexOf(openWidget);
+      if (callbackIndex >= 0) {
+        readyCallbacks.splice(callbackIndex, 1);
+      }
+      script.removeEventListener("load", openWidget);
+      script.removeEventListener("error", onScriptError);
+    };
+  }, [preference, state]);
+
+  useEffect(() => {
+    if (state === "consent" || state === "loading" || state === "unavailable") {
+      panelHeading.current?.focus();
+    }
+  }, [state]);
+
+  const closePanel = () => {
+    setState("closed");
+    launcher.current?.focus();
   };
 
-  const declineChat = () => {
-    writePreference("declined");
-    removeHubSpotChat();
-    setPreference("declined");
-    setIsChoosing(false);
+  const chooseChat = (choice: Exclude<ChatPreference, null>) => {
+    writePreference(choice);
+    setPreference(choice);
+    if (choice === "accepted") {
+      setState("loading");
+    } else {
+      closePanel();
+    }
   };
 
   const disableChat = () => {
@@ -107,36 +146,78 @@ export function HubSpotChat() {
     window.location.reload();
   };
 
-  if (isChoosing) {
-    return (
-      <aside className="hubspot-consent" aria-label="HubSpot chat privacy choices">
-        <div>
-          <strong>Chat privacy</strong>
-          <p>
-            Enable HubSpot chat to contact FeDril from this public page. HubSpot will receive page and
-            interaction data and may use cookies. Do not share CUI, FCI, classified information,
-            credentials, or other sensitive content in chat.
-          </p>
-        </div>
-        <div className="hubspot-consent__actions">
-          <button className="hubspot-consent__accept" onClick={acceptChat} type="button">
-            Enable chat
-          </button>
-          <button className="hubspot-consent__decline" onClick={declineChat} type="button">
-            Not now
-          </button>
-        </div>
-      </aside>
-    );
-  }
-
   return (
-    <button
-      className="hubspot-consent-settings"
-      onClick={preference === "accepted" ? disableChat : () => setIsChoosing(true)}
-      type="button"
-    >
-      {preference === "accepted" ? "Disable HubSpot chat" : "Chat privacy settings"}
-    </button>
+    <>
+      {state !== "ready" && (
+        <div
+          className="hubspot-chat"
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && (state === "consent" || state === "unavailable")) {
+              closePanel();
+            }
+          }}
+        >
+          <button
+            ref={launcher}
+            aria-controls={isPanelOpen ? "fedril-chat-panel" : undefined}
+            aria-disabled={state === "loading"}
+            aria-expanded={isPanelOpen}
+            className="hubspot-chat__launcher"
+            onClick={() => {
+              if (state === "loading") {
+                return;
+              }
+              if (isPanelOpen) {
+                closePanel();
+              } else {
+                setState(preference === "accepted" ? "loading" : "consent");
+              }
+            }}
+            type="button"
+          >
+            <MessageCircle aria-hidden="true" size={20} />
+            Chat with FeDril
+          </button>
+          {isPanelOpen && (
+            <aside id="fedril-chat-panel" className="hubspot-consent" aria-labelledby="fedril-chat-heading">
+              <h2 id="fedril-chat-heading" ref={panelHeading} tabIndex={-1}>FeDril chat</h2>
+              {state === "consent" && (
+                <>
+                  <p>
+                    HubSpot receives page and interaction data and may use cookies. Do not share CUI, FCI,
+                    classified information, credentials, or other sensitive content in chat.
+                  </p>
+                  <div className="hubspot-consent__actions">
+                    <button className="hubspot-consent__accept" onClick={() => chooseChat("accepted")} type="button">
+                      Enable chat
+                    </button>
+                    <button className="hubspot-consent__decline" onClick={() => chooseChat("declined")} type="button">
+                      Not now
+                    </button>
+                  </div>
+                </>
+              )}
+              {state === "loading" && <p role="status">Connecting to FeDril chat…</p>}
+              {state === "unavailable" && (
+                <>
+                  <p role="status">Chat is unavailable right now.</p>
+                  <div className="hubspot-consent__actions">
+                    <button className="hubspot-consent__accept" onClick={() => setState("loading")} type="button">
+                      Try again
+                    </button>
+                    <a href="/demo#demo-cta-title">Request a demo</a>
+                  </div>
+                </>
+              )}
+            </aside>
+          )}
+        </div>
+      )}
+      {preference === "accepted" && (
+        <button className="hubspot-consent-settings" onClick={disableChat} type="button">
+          Disable HubSpot chat
+        </button>
+      )}
+    </>
   );
 }

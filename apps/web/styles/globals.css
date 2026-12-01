@@ -24,42 +24,73 @@
   --workspace-editor-columns: minmax(240px, 0.9fr) minmax(0, 1.6fr);
 }
 
-.hubspot-consent {
-  align-items: center;
-  background: #ffffff;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
-  bottom: 18px;
-  box-shadow: var(--shadow);
-  box-sizing: border-box;
-  display: flex;
-  gap: 24px;
-  justify-content: space-between;
-  left: 50%;
-  max-width: 880px;
-  padding: 18px;
+.hubspot-chat {
+  bottom: max(16px, env(safe-area-inset-bottom));
   position: fixed;
-  transform: translateX(-50%);
-  width: calc(100% - 32px);
+  right: max(16px, env(safe-area-inset-right));
   z-index: 1000;
 }
 
-.hubspot-consent strong {
+.hubspot-chat__launcher,
+.hubspot-consent__accept {
+  background: var(--teal);
+  border: 1px solid var(--teal);
+  color: #ffffff;
+}
+
+.hubspot-chat__launcher {
+  align-items: center;
+  border-radius: 999px;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  font-weight: 700;
+  gap: 8px;
+  min-height: 48px;
+  padding: 10px 16px;
+}
+
+.hubspot-consent {
+  background: #ffffff;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  bottom: calc(100% + 12px);
+  box-shadow: var(--shadow);
+  box-sizing: border-box;
+  max-height: calc(100dvh - 96px);
+  overflow: auto;
+  padding: 18px;
+  position: absolute;
+  right: 0;
+  width: min(340px, calc(100vw - 32px));
+}
+
+.hubspot-consent h2 {
   color: var(--ink);
-  display: block;
-  margin-bottom: 5px;
+  font-size: 1.125rem;
+  margin: 0 0 8px;
 }
 
 .hubspot-consent p {
   color: var(--ink-soft);
+  font-size: 0.9375rem;
   line-height: 1.5;
   margin: 0;
 }
 
 .hubspot-consent__actions {
+  align-items: center;
   display: flex;
-  flex: 0 0 auto;
+  flex-wrap: wrap;
   gap: 10px;
+  margin-top: 14px;
+}
+
+.hubspot-consent__actions a {
+  color: var(--teal);
+  font-weight: 700;
+  text-decoration: underline;
 }
 
 .hubspot-consent button,
@@ -67,15 +98,9 @@
   border-radius: 6px;
   cursor: pointer;
   font: inherit;
-  font-weight: 800;
-  min-height: 42px;
-  padding: 9px 14px;
-}
-
-.hubspot-consent__accept {
-  background: var(--teal);
-  border: 1px solid var(--teal);
-  color: #ffffff;
+  font-weight: 700;
+  min-height: 44px;
+  padding: 8px 12px;
 }
 
 .hubspot-consent__decline,
@@ -86,26 +111,14 @@
 }
 
 .hubspot-consent-settings {
-  bottom: 12px;
+  bottom: max(16px, env(safe-area-inset-bottom));
   box-shadow: var(--shadow-soft);
-  font-size: 0.78rem;
-  left: 12px;
-  min-height: 34px;
-  padding: 6px 10px;
+  font-size: 0.75rem;
+  left: max(12px, env(safe-area-inset-left));
+  max-width: 122px;
+  padding: 4px 8px;
   position: fixed;
   z-index: 999;
-}
-
-@media (max-width: 720px) {
-  .hubspot-consent {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .hubspot-consent__actions {
-    flex-direction: column;
-  }
 }
 
 .invitation-activation-page {
