@@ -19,7 +19,7 @@ jobs:
     environment: production
     env:
       PRODUCTION_RESOURCE_GROUP: ${{ vars.PRODUCTION_RESOURCE_GROUP }}
-      APPLICATION_INSIGHTS_APP_NAME: gccs-api-production
+      APPLICATION_INSIGHTS_APP_NAME: ${{ vars.PRODUCTION_APP_INSIGHTS_NAME }}
     steps:
       - name: Login to Azure production subscription
         uses: azure/login@v3
@@ -29,15 +29,30 @@ jobs:
       - name: Query compatibility events and create retirement evidence
         run: |
           set -euo pipefail
-          test -n "$PRODUCTION_RESOURCE_GROUP"
+          : "${PRODUCTION_RESOURCE_GROUP:?Missing production resource group}"
+          : "${APPLICATION_INSIGHTS_APP_NAME:?Missing production telemetry target}"
+          # The CLI sends its own timespan in addition to the KQL predicate.
           query='traces | where timestamp >= ago(30d) | summarize legacyUsageCount=countif(message startswith "TaskCompatibility Legacy"), collectorCoverageBuckets=dcountif(bin(timestamp, 12h), message startswith "TaskCompatibility TaskCompatibilityCollectorReady")'
-          az monitor app-insights query \
+          response="$(az monitor app-insights query \
             --app "$APPLICATION_INSIGHTS_APP_NAME" \
             --resource-group "$PRODUCTION_RESOURCE_GROUP" \
             --analytics-query "$query" \
-            --output json > "$RUNNER_TEMP/task-api-compatibility-query.json"
-          legacy_usage_count="$(jq -r '.tables[0].rows[0][0] // 0' "$RUNNER_TEMP/task-api-compatibility-query.json")"
-          collector_coverage_buckets="$(jq -r '.tables[0].rows[0][1] // 0' "$RUNNER_TEMP/task-api-compatibility-query.json")"
+            --offset 30d \
+            --output json)"
+          # A rolling 30-day window can intersect up to 61 aligned half-days.
+          if ! counts="$(jq -ser '
+            select(length == 1) | .[0] | select(.error == null)
+            | .tables | select(length == 1) | .[0]
+            | select([.columns[].name] == ["legacyUsageCount", "collectorCoverageBuckets"])
+            | .rows | select(length == 1) | .[0]
+            | select(type == "array" and length == 2)
+            | select(all(.[]; type == "number" and . >= 0 and . == floor))
+            | select(.[1] <= 61) | @tsv
+          ' <<< "$response" 2>/dev/null)"; then
+            echo "::error::Invalid or incomplete telemetry response. Retirement cannot be evaluated."
+            exit 1
+          fi
+          read -r legacy_usage_count collector_coverage_buckets <<< "$counts"
           observed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           jq -n \
             --arg observedAt "$observed_at" \
@@ -45,8 +60,14 @@ jobs:
             --argjson collectorCoverageBuckets "$collector_coverage_buckets" \
             '{schemaVersion:1, environment:"production", observationWindowDays:30, heartbeatBucketHours:12, requiredCoverageBuckets:55, observedAt:$observedAt, legacyUsageCount:$legacyUsageCount, collectorCoverageBuckets:$collectorCoverageBuckets, eligibleForBreakingRemoval:($legacyUsageCount == 0 and $collectorCoverageBuckets >= 55), containsCustomerData:false, containsCui:false}' \
             > "$RUNNER_TEMP/task-api-retirement-evidence.json"
-          test "$collector_coverage_buckets" -ge 55
-          test "$legacy_usage_count" -eq 0
+          if ! test "$collector_coverage_buckets" -ge 55; then
+            echo "::error::Insufficient collector coverage ($collector_coverage_buckets of 55 required buckets). Retain compatibility."
+            exit 1
+          fi
+          if ! test "$legacy_usage_count" -eq 0; then
+            echo "::error::Legacy API use detected. Retain compatibility."
+            exit 1
+          fi
 
       - name: Upload compatibility retirement evidence
         if: always()

@@ -79,9 +79,10 @@ jobs:
         env:
           PRODUCTION_TERRAFORM_STATE_READY: ${{ vars.PRODUCTION_TERRAFORM_STATE_READY }}
         run: |
+          blocked=0
           if [ "$PRODUCTION_TERRAFORM_STATE_READY" != "true" ]; then
             echo "::error::Production drift detection is blocked until the remote state import and zero-drift baseline are reviewed and PRODUCTION_TERRAFORM_STATE_READY is true."
-            exit 1
+            blocked=1
           fi
           for variable in \
             ARM_CLIENT_ID \
@@ -93,17 +94,22 @@ jobs:
             PRODUCTION_TF_STATE_STORAGE_ACCOUNT \
             PRODUCTION_TF_STATE_CONTAINER \
             PRODUCTION_TF_STATE_KEY; do
-            if [ -z "${!variable}" ]; then
+            if [[ ! "${!variable}" =~ [^[:space:]] ]]; then
               echo "::error::Required production drift variable $variable is not configured."
-              exit 1
+              blocked=1
             fi
           done
+          if [ "$blocked" -ne 0 ]; then
+            echo "::error::Drift was not evaluated. Follow infra/terraform/environments/production/README.md before enabling plans."
+            exit 1
+          fi
 
       - uses: actions/checkout@v7
 
       - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "1.9.8"
+          terraform_wrapper: false
 
       - name: Login with short-lived Azure identity
         uses: azure/login@v3
@@ -115,6 +121,7 @@ jobs:
       - name: Initialize restricted remote state
         run: |
           terraform -chdir=infra/terraform/environments/production init \
+            -input=false \
             -backend-config="resource_group_name=$PRODUCTION_TF_STATE_RESOURCE_GROUP" \
             -backend-config="storage_account_name=$PRODUCTION_TF_STATE_STORAGE_ACCOUNT" \
             -backend-config="container_name=$PRODUCTION_TF_STATE_CONTAINER" \
@@ -125,6 +132,7 @@ jobs:
         run: |
           set +e
           terraform -chdir=infra/terraform/environments/production plan \
+            -input=false \
             -detailed-exitcode \
             -lock-timeout=5m \
             -no-color \
