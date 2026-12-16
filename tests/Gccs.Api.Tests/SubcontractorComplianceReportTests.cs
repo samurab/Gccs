@@ -70,6 +70,8 @@ public sealed class SubcontractorComplianceReportTests : IClassFixture<WebApplic
         Assert.True(row.HasMissingEvidence);
         Assert.True(row.HasOverdueEvidence);
         Assert.Contains(row.EvidenceRequests, request => request.Id == ids.OverdueRequestId && request.IsMissing && request.IsOverdue);
+        Assert.Contains(row.EvidenceRequests, request => request.Id == ids.MissingRequestId && request.IsMissing && !request.IsOverdue);
+        Assert.Contains(row.EvidenceRequests, request => request.Id == ids.SatisfiedRequestId && !request.IsMissing && !request.IsOverdue);
     }
 
     [Fact]
@@ -191,6 +193,7 @@ public sealed class SubcontractorComplianceReportTests : IClassFixture<WebApplic
             Status = EvidenceStatus.Approved,
             CreatedAt = DateTimeOffset.UtcNow
         });
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         dbContext.SubcontractorEvidenceRequests.AddRange(
             new SubcontractorEvidenceRequestEntity
             {
@@ -199,7 +202,7 @@ public sealed class SubcontractorComplianceReportTests : IClassFixture<WebApplic
                 SubcontractorId = ids.SubcontractorId,
                 RequestedItem = "Updated insurance certificate",
                 RequestedEvidenceTypesJson = "[]",
-                DueDate = new DateOnly(2026, 1, 1),
+                DueDate = today.AddDays(-7),
                 Status = SubcontractorEvidenceRequestStatus.Sent,
                 RelatedFlowDownClauseId = ids.SentFlowDownId,
                 CreatedAt = DateTimeOffset.UtcNow
@@ -211,7 +214,7 @@ public sealed class SubcontractorComplianceReportTests : IClassFixture<WebApplic
                 SubcontractorId = ids.SubcontractorId,
                 RequestedItem = "Signed flow-down acknowledgement",
                 RequestedEvidenceTypesJson = "[]",
-                DueDate = new DateOnly(2026, 12, 1),
+                DueDate = today.AddDays(7),
                 Status = SubcontractorEvidenceRequestStatus.Sent,
                 RelatedFlowDownClauseId = ids.SentFlowDownId,
                 CreatedAt = DateTimeOffset.UtcNow
@@ -223,7 +226,7 @@ public sealed class SubcontractorComplianceReportTests : IClassFixture<WebApplic
                 SubcontractorId = ids.SubcontractorId,
                 RequestedItem = "CMMC status evidence",
                 RequestedEvidenceTypesJson = "[]",
-                DueDate = new DateOnly(2026, 12, 1),
+                DueDate = today.AddDays(-7),
                 Status = SubcontractorEvidenceRequestStatus.Satisfied,
                 RelatedFlowDownClauseId = ids.SignedFlowDownId,
                 ReceivedEvidenceItemId = ids.ReceivedEvidenceId,
