@@ -1,0 +1,141 @@
+name: Revalidate immutable RC2 in staging
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Confirm the existing immutable candidate
+        type: choice
+        required: true
+        options: [v0.2.0-rc.2]
+permissions:
+  contents: read
+  attestations: read
+concurrency:
+  group: staging-deployment
+  cancel-in-progress: false
+jobs:
+  revalidate:
+    if: github.repository == 'samurab/Gccs' && github.ref == 'refs/heads/main' && inputs.candidate == 'v0.2.0-rc.2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: staging
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write
+    env:
+      RC: v0.2.0-rc.2
+      SOURCE: 276f4e0ac097cf905120b5aa72b62c56d1bc3076
+      STAGING_API_APP_NAME: ${{ vars.STAGING_API_APP_NAME }}
+      STAGING_RESOURCE_GROUP: ${{ vars.STAGING_RESOURCE_GROUP }}
+      STAGING_API_BASE_URL: ${{ vars.STAGING_API_BASE_URL }}
+      STAGING_WEB_BASE_URL: ${{ vars.STAGING_WEB_BASE_URL }}
+      STAGING_MSAL_TENANT_ID: ${{ vars.STAGING_MSAL_TENANT_ID }}
+      STAGING_MSAL_API_SCOPE: ${{ vars.STAGING_MSAL_API_SCOPE }}
+      STAGING_CUSTOMER_AUTHORITY: ${{ vars.STAGING_CUSTOMER_AUTHORITY }}
+      STAGING_CUSTOMER_AUDIENCE: ${{ vars.STAGING_CUSTOMER_AUDIENCE }}
+      FEDRIL_REQUIRE_CUSTOMER_AUTH: 'true'
+      FEDRIL_WORKFORCE_CLIENT_ID: ${{ vars.STAGING_MSAL_CLIENT_ID }}
+      FEDRIL_WORKFORCE_TENANT_ID: ${{ vars.STAGING_MSAL_TENANT_ID }}
+      FEDRIL_WORKFORCE_API_SCOPE: ${{ vars.STAGING_MSAL_API_SCOPE }}
+      FEDRIL_CUSTOMER_CLIENT_ID: ${{ vars.STAGING_CUSTOMER_MSAL_CLIENT_ID }}
+      FEDRIL_CUSTOMER_TENANT_ID: ${{ vars.STAGING_CUSTOMER_MSAL_TENANT_ID }}
+      FEDRIL_CUSTOMER_TENANT_SUBDOMAIN: ${{ vars.STAGING_CUSTOMER_MSAL_TENANT_SUBDOMAIN }}
+      FEDRIL_CUSTOMER_API_SCOPE: ${{ vars.STAGING_CUSTOMER_MSAL_API_SCOPE }}
+      FEDRIL_CUSTOMER_AUTHORITY: ${{ vars.STAGING_CUSTOMER_AUTHORITY }}
+      FEDRIL_CUSTOMER_AUDIENCE: ${{ vars.STAGING_CUSTOMER_AUDIENCE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source, immutable assets and staging baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FEDRIL_API_BASE_URL: ${{ vars.STAGING_API_BASE_URL }}
+          FEDRIL_APP_VERSION: '0.2.0'
+          FEDRIL_CANDIDATE_TAG: v0.2.0-rc.2
+          FEDRIL_COMMIT_SHA: 276f4e0ac097cf905120b5aa72b62c56d1bc3076
+          FEDRIL_BUILD_ID: '51715787842'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$STAGING_API_APP_NAME" = gccs-api-staging-19984
+          test "$STAGING_RESOURCE_GROUP" = gccs-staging-rg
+          test "$STAGING_API_BASE_URL" = https://gccs-api-staging-19984.azurewebsites.net
+          test "$STAGING_WEB_BASE_URL" = https://mango-rock-016ff040f.7.azurestaticapps.net
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$SOURCE" HEAD
+          git diff --exit-code "$SOURCE" HEAD -- . ':(exclude)AGENTS.md' ':(exclude).github/workflows/staging-rc2-revalidation.yml'
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RC" | jq -e --arg s "$SOURCE" '.object.type=="commit" and .object.sha==$s'
+          gh api "repos/$GITHUB_REPOSITORY/commits/$SOURCE" | jq -e '.commit.verification.verified'
+          gh api "repos/$GITHUB_REPOSITORY/rulesets/23706913" | jq -e '.enforcement=="active" and .target=="tag" and (.conditions.ref_name.include|index("refs/tags/v*")!=null) and ([.rules[].type]|contains(["deletion","non_fast_forward"]))'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51715787842" | jq -e --arg s "$SOURCE" '.conclusion=="success" and .head_sha==$s and .path==".github/workflows/staging.yml"'
+          gh release view "$RC" --json isImmutable,isPrerelease,isDraft | jq -e '.isImmutable and .isPrerelease and (.isDraft|not)'
+          node tools/release/release-control.mjs candidate "$RC" "$SOURCE" 0.2.0
+          node tools/release/release-control.mjs migration-diff v0.1.1 "$SOURCE"
+          node tools/release/validate-auth-config.mjs
+          mkdir "$RUNNER_TEMP/verified-rc2" "$RUNNER_TEMP/rc2-api" rc2-web
+          gh release download "$RC" --dir "$RUNNER_TEMP/verified-rc2"
+          (
+            cd "$RUNNER_TEMP/verified-rc2"
+            echo '6cd5e714c2b2c388f0d35f8fcef71d60625602f18a21508cd7a854476cc91adf  SHA256SUMS' | sha256sum -c -
+            sha256sum -c SHA256SUMS
+            for file in SHA256SUMS release-metadata.json fedril-api.zip fedril-web.zip fedril-migrations.zip fedril-sbom.spdx.json; do
+              gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/staging.yml" --source-ref refs/heads/main --source-digest "$SOURCE"
+            done
+            jq -e --arg s "$SOURCE" --arg tag "$RC" '.commitSha==$s and .candidateTag==$tag and .stagingRunId==51715787842 and .dataPosture=="no-cui-only" and .version=="0.2.0"' release-metadata.json
+            unzip -q fedril-api.zip -d "$RUNNER_TEMP/rc2-api"
+            unzip -q fedril-web.zip -d "$GITHUB_WORKSPACE/rc2-web"
+          )
+          node tools/release/write-runtime-config.mjs rc2-web/runtime-config.js
+          curl -fsS "$STAGING_API_BASE_URL/health" | jq -e --arg expected "$GITHUB_SHA" '.status=="ok" and .version=="0.2.0" and .dataPosture=="No-CUI / compliance management only" and .commitSha==$expected'
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Check configuration and scanner
+        env:
+          SCANNER: ${{ vars.STAGING_MALWARE_SCANNER_NAME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/release/check-azure-settings.mjs staging
+          test "$SCANNER" = gccs-clamav-staging-rc2-01
+          test "$(az container show -g "$STAGING_RESOURCE_GROUP" -n "$SCANNER" --query instanceView.state -o tsv)" = Running
+          ip="$(az container show -g "$STAGING_RESOURCE_GROUP" -n "$SCANNER" --query ipAddress.ip -o tsv)"
+          test -n "$ip"
+          test "$(az webapp config appsettings list -g "$STAGING_RESOURCE_GROUP" -n "$STAGING_API_APP_NAME" --query "[?name=='MalwareScanning__Host'].value | [0]" -o tsv)" = "$ip"
+      - name: Deploy original API package
+        uses: azure/webapps-deploy@02a81bead70021f5284939794bcec79c271ab383
+        with:
+          app-name: ${{ env.STAGING_API_APP_NAME }}
+          package: ${{ runner.temp }}/rc2-api
+      - name: Bind the original release identity after API deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+          az webapp config appsettings set -g "$STAGING_RESOURCE_GROUP" -n "$STAGING_API_APP_NAME" --settings Gccs__Release__Version=0.2.0 Gccs__Release__CandidateTag="$RC" Gccs__Release__CommitSha="$SOURCE" Gccs__Release__BuildId=51715787842 --output none
+      - name: Deploy original web package with staging runtime configuration
+        uses: Azure/static-web-apps-deploy@4d27395796ac319302594769cfe812bd207490b1
+        with:
+          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN_MANGO_ROCK_016FF040F }}
+          action: upload
+          app_location: rc2-web
+          api_location: ''
+          output_location: ''
+          skip_app_build: true
+      - name: Verify both identities and record the separate deployment run
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in {1..30}; do
+            if curl -fsS "$STAGING_API_BASE_URL/health" | jq -e --arg s "$SOURCE" --arg t "$RC" '.status=="ok" and .service=="gccs-api" and .version=="0.2.0" and .dataPosture=="No-CUI / compliance management only" and .candidateTag==$t and .commitSha==$s and (.buildId|tostring)=="51715787842" and ([.dependencies[]|select(.status=="ok")|.name]|sort)==["background-jobs","object-storage","postgresql","redis"]' &&
+              curl -fsS "$STAGING_WEB_BASE_URL/runtime-config.js" | cmp - rc2-web/runtime-config.js; then
+              echo "RC2 original build 51715787842 redeployed by run $GITHUB_RUN_ID. UAT remains separate." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
