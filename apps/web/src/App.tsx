@@ -684,6 +684,7 @@ export function App() {
   const [companyProfile, setCompanyProfile] = useState<CompanyProfile | null>(null);
   const [contracts, setContracts] = useState<ContractRecord[]>([]);
   const [clauseResults, setClauseResults] = useState<ClauseLibraryItem[]>([]);
+  const [clauseSearchResults, setClauseSearchResults] = useState<ClauseLibraryItem[]>([]);
   const [obligationDashboardItems, setObligationDashboardItems] = useState<ContractObligationDashboardItem[]>([]);
   const [selectedObligationDetail, setSelectedObligationDetail] = useState<ContractObligationDetail | null>(null);
   const [contractClauses, setContractClauses] = useState<ContractClause[]>([]);
@@ -1583,13 +1584,16 @@ export function App() {
 
     try {
       const results = await searchClauseLibrary(params);
-      setClauseResults((currentResults) => mergeClauseSearchResults(currentResults, results));
+      if (results.length > 0) {
+        setClauseResults((currentResults) => mergeClauseSearchResults(currentResults, results));
+        setClauseSearchResults((currentResults) => mergeClauseSearchResults(currentResults, results));
+        setClauseSearchMessage(
+          `${results.length} published clause result${results.length === 1 ? "" : "s"} added or refreshed.`
+        );
+      } else {
+        setClauseSearchResults([]);
+      }
       setClauseSearchStatus("ready");
-      setClauseSearchMessage(
-        results.length > 0
-          ? `${results.length} published clause result${results.length === 1 ? "" : "s"} added or refreshed.`
-          : "No new published clauses matched. Previous results were retained."
-      );
     } catch {
       setClauseSearchStatus("failed");
       setClauseSearchMessage("Clause search could not be completed. Previous results were retained.");
@@ -2884,7 +2888,7 @@ export function App() {
               onStatusUpdate={handleObligationStatusUpdate}
               clauseLibrary={
                 <ClauseLibraryView
-                  results={clauseResults}
+                  results={clauseSearchResults}
                   searchMessage={clauseSearchMessage}
                   searchStatus={clauseSearchStatus}
                   onSearch={handleClauseSearch}
@@ -4061,6 +4065,18 @@ function ObligationsView({
 
       <form
         className="obligation-filter-form"
+        onReset={(event) => {
+          event.preventDefault();
+          setContractId("");
+          setRiskLevel("");
+          setOwner("");
+          setTaskStatus("");
+          setModule("");
+          setDueDate("");
+          setSource("");
+          setQueueScope("all");
+          void onFilter({});
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           void onFilter({
@@ -4148,6 +4164,9 @@ function ObligationsView({
         <button type="submit" disabled={status === "loading"}>
           <SlidersHorizontal size={16} aria-hidden="true" />
           Apply filters
+        </button>
+        <button type="reset" disabled={status === "loading"}>
+          Clear filters
         </button>
       </form>
 
@@ -4718,7 +4737,7 @@ function ClauseLibraryView({
           ))
         ) : (
           <EmptyState
-            title="No clause results yet"
+            title={searchStatus === "ready" ? "No published clauses matched" : "No clause results yet"}
             body="Search by clause number, title, or category to find published clauses available for mapping."
           />
         )}

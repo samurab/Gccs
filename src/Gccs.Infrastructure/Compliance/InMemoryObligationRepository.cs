@@ -61,7 +61,7 @@ public sealed class InMemoryObligationRepository : IObligationRepository
         new(
             "far-52-204-25",
             "FAR 52.204-25",
-            "Prohibition on Certain Telecommunications and Video Surveillance Services or Equipment",
+            "Prohibition on Contracting for Certain Telecommunications and Video Surveillance Services or Equipment",
             "Screen covered telecom and video surveillance equipment or services for prohibited sources.",
             "Clause appears in a solicitation, contract, subcontract, or purchase order.",
             "Review internal and supplier technology for covered telecommunications restrictions and retain screening evidence.",

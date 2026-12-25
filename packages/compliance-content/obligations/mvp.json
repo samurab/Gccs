@@ -72,7 +72,7 @@
   {
     "id": "far-52-204-25",
     "source": "FAR 52.204-25",
-    "title": "Prohibition on Certain Telecommunications and Video Surveillance Services or Equipment",
+    "title": "Prohibition on Contracting for Certain Telecommunications and Video Surveillance Services or Equipment",
     "trigger_condition": "Clause appears in a solicitation, contract, subcontract, or purchase order.",
     "applies_to": ["prime", "subcontractor"],
     "contract_types": ["federal contract", "subcontract"],

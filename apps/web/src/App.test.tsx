@@ -2850,7 +2850,7 @@ describe("App", () => {
       id: "far-52-204-25",
       source: "FAR 52.204-25",
       number: "52.204-25",
-      title: "Prohibition on Certain Telecommunications and Video Surveillance Services or Equipment",
+      title: "Prohibition on Contracting for Certain Telecommunications and Video Surveillance Services or Equipment",
       category: "Telecom",
       sourceUrl: "https://www.acquisition.gov/far/52.204-25"
     };
@@ -2859,10 +2859,13 @@ describe("App", () => {
     getCurrentUserAccessMock.mockResolvedValueOnce(allWorkflowAccess);
     getTenantInvitationsMock.mockResolvedValueOnce(invitations);
     getTenantMembersMock.mockResolvedValueOnce(members);
+    getContractsMock.mockResolvedValueOnce([contract]);
     searchClauseLibraryMock
       .mockResolvedValueOnce([clause21])
       .mockResolvedValueOnce([clause25])
-      .mockResolvedValueOnce([clauseLibraryItem]);
+      .mockResolvedValueOnce([clauseLibraryItem])
+      .mockRejectedValueOnce(new Error("Search unavailable"))
+      .mockResolvedValueOnce([]);
     const user = userEvent.setup();
 
     render(<App />);
@@ -2902,6 +2905,24 @@ describe("App", () => {
     await user.click(selectButtons[0]);
     expect(screen.getByText("Selected 52.204-21")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Selected" })).toHaveAttribute("aria-pressed", "true");
+
+    await user.clear(searchInput);
+    await user.type(searchInput, "UAT-NO-MATCH-9999");
+    await user.click(searchButton);
+    expect(await screen.findByText(/Clause search could not be completed/i)).toBeInTheDocument();
+    expect(screen.getByText(clause25.title)).toBeInTheDocument();
+
+    await user.click(searchButton);
+    expect(await screen.findByText("No published clauses matched")).toBeInTheDocument();
+    expect(screen.queryByText(clause21.title)).not.toBeInTheDocument();
+    expect(screen.queryByText(clause25.title)).not.toBeInTheDocument();
+    expect(screen.queryByText(clauseLibraryItem.title)).not.toBeInTheDocument();
+    expect(screen.queryByText("Selected 52.204-21")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: /contracts/i }));
+    await screen.findByLabelText("Published clause");
+    expect(document.querySelector('datalist option[value="far-52-204-21"]')).not.toBeNull();
+    expect(document.querySelector('datalist option[value="far-52-204-25"]')).not.toBeNull();
   });
 
   it("TC-10.1.2 and TC-10.1.3 filters the obligation work queue and highlights priority items", async () => {
@@ -2953,6 +2974,19 @@ describe("App", () => {
     ).toBeInTheDocument();
     await user.selectOptions(ownerFilter, "Security");
     expect(ownerFilter).toHaveValue("Security");
+
+    await user.click(screen.getByRole("button", { name: /my assignments/i }));
+    expect(screen.queryByTestId("obligation-card")).not.toBeInTheDocument();
+    const unfilteredItem = { ...obligationDashboardItem, title: "Unfiltered obligation" };
+    getContractObligationsMock.mockResolvedValueOnce([unfilteredItem]);
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+
+    expect(getContractObligationsMock).toHaveBeenLastCalledWith({});
+    for (const label of ["Contract", "Risk", "Owner", "Status", "Module", "Due date", "Source"]) {
+      expect(screen.getByLabelText(label)).toHaveValue("");
+    }
+    expect(screen.getByRole("button", { name: /all assignments/i })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByTestId("obligation-card")).toHaveTextContent(unfilteredItem.title);
   });
 
   it("TC-10.1.4 guides setup when the obligation work queue is empty", async () => {

@@ -3397,7 +3397,7 @@ export async function searchClauseLibrary(params: ClauseSearchParams = {}): Prom
   }
 
   const queryString = searchParams.toString();
-  return getJson<ClauseLibraryItem[]>(`/api/clauses${queryString ? `?${queryString}` : ""}`, []);
+  return getRequiredJson<ClauseLibraryItem[]>(`/api/clauses${queryString ? `?${queryString}` : ""}`);
 }
 
 export async function getContract(contractId: string): Promise<ContractRecord | null> {

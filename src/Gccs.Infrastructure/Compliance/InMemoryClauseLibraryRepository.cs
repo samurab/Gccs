@@ -132,7 +132,7 @@ public sealed class InMemoryClauseLibraryRepository : IClauseLibraryRepository
             "far-52-204-25",
             "FAR 52.204-25",
             "52.204-25",
-            "Prohibition on Certain Telecommunications and Video Surveillance Services or Equipment",
+            "Prohibition on Contracting for Certain Telecommunications and Video Surveillance Services or Equipment",
             "Screen covered telecom and video surveillance equipment or services for prohibited sources.",
             "https://www.acquisition.gov/far/52.204-25"),
         CreateClause(
