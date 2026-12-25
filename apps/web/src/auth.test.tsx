@@ -49,6 +49,15 @@ vi.mock("./authSession", () => ({
 
 import { AuthGate } from "./auth";
 
+function expectUseNotice(action: HTMLElement) {
+  const notice = screen.getByRole("note");
+  expect(notice).toBeVisible();
+  expect(notice).toHaveTextContent("Authorized use only");
+  expect(notice).toHaveTextContent("Microsoft");
+  expect(notice).toHaveTextContent("Controlled Unclassified Information (CUI)");
+  expect(action).toHaveAccessibleDescription(notice.textContent!);
+}
+
 describe("AuthGate", () => {
   beforeEach(() => {
     authMocks.activeAuthenticationPlane = "customer";
@@ -81,6 +90,7 @@ describe("AuthGate", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "Activate your FeDril account" })).toBeVisible();
+    expectUseNotice(screen.getByRole("button", { name: "Create invited account" }));
     expect(screen.getByText("FeDril workspace")).toBeVisible();
     expect(screen.getByText("Create the customer account for the email address that received this invitation. Microsoft will verify the address with a one-time passcode.")).toBeVisible();
     expect(screen.queryByText(/staging/i)).not.toBeInTheDocument();
@@ -101,6 +111,7 @@ describe("AuthGate", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "Sign in to FeDril" })).toBeVisible();
+    expectUseNotice(screen.getByRole("button", { name: "Sign in with email code" }));
     expect(screen.getByText("Sign in with your FeDril customer email address. Microsoft will send a one-time passcode.")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Sign in with email code" }));
 
@@ -121,10 +132,13 @@ describe("AuthGate", () => {
       </AuthGate>
     );
 
-    await user.click(await screen.findByRole("button", { name: "Sign in with workforce account" }));
+    const signIn = await screen.findByRole("button", { name: "Sign in with workforce account" });
+    expectUseNotice(signIn);
+    await user.click(signIn);
 
     expect(await screen.findByRole("heading", { name: "Sign-in failed" })).toBeVisible();
     expect(screen.getByText("Microsoft authority discovery failed.")).toBeVisible();
+    expectUseNotice(screen.getByRole("button", { name: "Sign in again" }));
     await user.click(screen.getByRole("button", { name: "Sign in again" }));
     expect(authMocks.selectMicrosoftEntraAccount).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("heading", { name: "Opening Microsoft sign-in" })).toBeVisible();

@@ -213,9 +213,14 @@ function AuthShell({
         <h1>{title}</h1>
         <p>{body}</p>
         {actionLabel && onAction ? (
-          <button className="auth-action" type="button" onClick={onAction}>
-            {actionLabel}
-          </button>
+          <>
+            <p id="system-use-notice" role="note">
+              <strong>Authorized use only.</strong> Microsoft verifies your identity. FeDril uses your account information to manage access. Do not enter or upload Controlled Unclassified Information (CUI), classified information, or export-controlled data.
+            </p>
+            <button className="auth-action" type="button" aria-describedby="system-use-notice" onClick={onAction}>
+              {actionLabel}
+            </button>
+          </>
         ) : null}
       </section>
     </main>

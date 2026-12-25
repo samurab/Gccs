@@ -1131,6 +1131,11 @@
   margin: 0;
 }
 
+.auth-panel p[role="note"] {
+  font-size: 0.9rem;
+  margin-top: 16px;
+}
+
 .auth-action {
   background: #0f766e;
   border: 0;
