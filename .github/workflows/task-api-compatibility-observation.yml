@@ -41,12 +41,12 @@ jobs:
             --output json)"
           # A rolling 30-day window can intersect up to 61 aligned half-days.
           if ! counts="$(jq -ser '
-            select(length == 1) | .[0] | select(.error == null)
+            select(length == 1) | .[0] | select(.error == null and .errors == null and (.tables | type == "array"))
             | .tables | select(length == 1) | .[0]
-            | select([.columns[].name] == ["legacyUsageCount", "collectorCoverageBuckets"])
-            | .rows | select(length == 1) | .[0]
+            | select((.columns | type == "array") and [.columns[].name] == ["legacyUsageCount", "collectorCoverageBuckets"])
+            | .rows | select(type == "array" and length == 1) | .[0]
             | select(type == "array" and length == 2)
-            | select(all(.[]; type == "number" and . >= 0 and . == floor))
+            | select(all(.[]; type == "number" and . >= 0 and . <= 9007199254740991 and . == floor))
             | select(.[1] <= 61) | @tsv
           ' <<< "$response" 2>/dev/null)"; then
             echo "::error::Invalid or incomplete telemetry response. Retirement cannot be evaluated."
