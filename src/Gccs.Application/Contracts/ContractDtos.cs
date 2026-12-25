@@ -154,6 +154,10 @@ public sealed record UpsertContractDeliverableRequest(
     string OwnerFunction,
     DeliverableStatus Status);
 
+public sealed record ArchiveDuplicateDeliverableRequest(Guid RetainedDeliverableId);
+
+public sealed record ArchiveContractDeliverableRequest(string Reason);
+
 public sealed record ContractClauseDto(
     Guid Id,
     Guid ContractId,

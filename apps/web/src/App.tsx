@@ -86,6 +86,8 @@ import {
   createSubcontractorFlowDown,
   createSubcontractor,
   createContractDeliverable,
+  archiveContractDeliverable,
+  archiveDuplicateContractDeliverable,
   createTenantInvitation,
   createEvidenceUploadIntent,
   createEvidenceMetadata,
@@ -259,6 +261,7 @@ type LoadState = "loading" | "ready" | "error";
 type AccessLoadState = "loading" | "ready" | "error";
 type ReportArtifact = |ComplianceStatusReport | CmmcReadinessReport | SprsReadinessReport | SubcontractorComplianceReport | EvidencePackageReport;
 type ReportDetailStatus = "idle" | "loading" | "ready" | "failed";
+type DeliverableMessage = { text: string; updatedDeliverableId?: string };
 
 const tenantModeUpdateTimeoutMs = 15000;
 const tenantModeHistoryTimeoutMs = 10000;
@@ -768,7 +771,7 @@ export function App() {
   const [obligationDetailStatus, setObligationDetailStatus] = useState<"idle" | "loading" | "ready" | "saving" | "failed">("idle");
   const [obligationDetailMessage, setObligationDetailMessage] = useState("");
   const [deliverableStatus, setDeliverableStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
-  const [deliverableMessage, setDeliverableMessage] = useState("");
+  const [deliverableMessage, setDeliverableMessage] = useState<DeliverableMessage | null>(null);
   const [contractDocumentStatus, setContractDocumentStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [contractDocumentMessage, setContractDocumentMessage] = useState("");
   const [selectedEvidenceFile, setSelectedEvidenceFile] = useState<File | null>(null);
@@ -1716,7 +1719,8 @@ export function App() {
     setSelectedContractId(contractId);
     setContractMessage("");
     setContractClauseMessage("");
-    setContractClauseActionId(null);setDeliverableMessage("");
+    setContractClauseActionId(null);
+    setDeliverableMessage(null);
     setContractDocumentMessage("");
     setExtractionJobsByDocumentId({});
     setExtractionResultsByDocumentId({});
@@ -1809,7 +1813,7 @@ export function App() {
     request: UpsertContractDeliverableRequest
   ) {
     setDeliverableStatus("saving");
-    setDeliverableMessage("");
+    setDeliverableMessage(null);
 
     const result = deliverableId
       ? await updateContractDeliverable(contractId, deliverableId, request)
@@ -1824,12 +1828,49 @@ export function App() {
           : [savedDeliverable, ...currentDeliverables];
       });
       setDeliverableStatus("saved");
-      setDeliverableMessage(deliverableId ? "Deliverable updated." : "Deliverable added to the contract calendar.");
-      return;
+      setDeliverableMessage(deliverableId
+        ? { text: "Deliverable updated.", updatedDeliverableId: savedDeliverable.id }
+        : { text: "Deliverable added to the contract calendar." }
+      );
+      return true;
     }
 
     setDeliverableStatus("failed");
-    setDeliverableMessage(result.error ?? "Deliverable could not be saved.");
+    setDeliverableMessage({ text: result.error ?? "Deliverable could not be saved." });
+    return false;
+  }
+
+  async function handleArchiveDeliverable(deliverable: ContractDeliverable, reason: string) {
+    setDeliverableStatus("saving");
+    setDeliverableMessage(null);
+    const result = await archiveContractDeliverable(deliverable.contractId, deliverable.id, reason);
+
+    if (!result.data) {
+      setDeliverableStatus("failed");
+      setDeliverableMessage({ text: result.error ?? "The deliverable could not be archived." });
+      return false;
+    }
+
+    setContractDeliverables((current) => current.filter((item) => item.id !== deliverable.id));
+    setDeliverableStatus("saved");
+    setDeliverableMessage({ text: "Deliverable archived." });
+    return true;
+  }
+
+  async function handleArchiveDuplicateDeliverable(duplicate: ContractDeliverable, retained: ContractDeliverable) {
+    setDeliverableStatus("saving");
+    setDeliverableMessage(null);
+    const result = await archiveDuplicateContractDeliverable(duplicate.contractId, duplicate.id, retained.id);
+
+    if (!result.data) {
+      setDeliverableStatus("failed");
+      setDeliverableMessage({ text: result.error ?? "The duplicate deliverable could not be removed." });
+      return;
+    }
+
+    setContractDeliverables((current) => current.filter((deliverable) => deliverable.id !== duplicate.id));
+    setDeliverableStatus("saved");
+    setDeliverableMessage({ text: "Duplicate archived. The matching deliverable was kept." });
   }
 
   async function handleContractDocumentUpload(
@@ -2865,6 +2906,8 @@ export function App() {
               onGenerateClauseObligations={handleContractClauseObligationGenerate}
               onRemoveClause={handleContractClauseRemove}
               onSaveDeliverable={handleDeliverableSave}
+              onArchiveDeliverable={handleArchiveDeliverable}
+              onArchiveDuplicateDeliverable={handleArchiveDuplicateDeliverable}
               onUploadDocument={handleContractDocumentUpload}
               onSave={handleContractSave}
               onSelectContract={handleContractSelect}
@@ -4802,6 +4845,8 @@ function ContractsView({
   onGenerateClauseObligations,
   onRemoveClause,
   onSaveDeliverable,
+  onArchiveDeliverable,
+  onArchiveDuplicateDeliverable,
   onUploadDocument,
   onSave,
   onSelectContract
@@ -4833,7 +4878,7 @@ function ContractsView({
   extractionJobsByDocumentId: Record<string, ExtractionJob>;
   extractionResultsByDocumentId: Record<string, ContractDocumentExtractionResults>;
   clauseCandidateReviewStatusFilter: string;
-  deliverableMessage: string;
+  deliverableMessage: DeliverableMessage | null;
   deliverableStatus: "idle" | "saving" | "saved" | "failed";
   contractDocumentMessage: string;
   contractDocumentStatus: "idle" | "saving" | "saved" | "failed";
@@ -4858,11 +4903,13 @@ function ContractsView({
   onAttachClause: (contractId: string, request: AttachContractClauseRequest) => Promise<boolean>;
   onGenerateClauseObligations: (contractId: string, contractClauseId: string) => Promise<void>;
   onRemoveClause: (contractId: string, contractClauseId: string, reason: string) => Promise<void>;
+  onArchiveDeliverable: (deliverable: ContractDeliverable, reason: string) => Promise<boolean>;
+  onArchiveDuplicateDeliverable: (duplicate: ContractDeliverable, retained: ContractDeliverable) => Promise<void>;
   onSaveDeliverable: (
     contractId: string,
     deliverableId: string | null,
     request: UpsertContractDeliverableRequest
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   onUploadDocument: (
     contractId: string,
     documentType: string,
@@ -4893,6 +4940,9 @@ function ContractsView({
     sourceDocumentReference: ""
   });
   const [removalReasons, setRemovalReasons] = useState<Record<string, string>>({});
+  const submittingDeliverable = useRef(false);
+  const [confirmDuplicateId, setConfirmDuplicateId] = useState<string | null>(null);
+  const [deliverableArchive, setDeliverableArchive] = useState<{ id: string; reason: string } | null>(null);
   const [deliverableDraft, setDeliverableDraft] = useState<UpsertContractDeliverableRequest>({
     name: "",
     description: "",
@@ -4945,24 +4995,31 @@ function ContractsView({
   }
 
   async function saveNewDeliverable() {
-    if (!selectedContract) {
+    if (!selectedContract || deliverableDisabled || submittingDeliverable.current) {
       return;
     }
 
-    await onSaveDeliverable(selectedContract.id, null, {
-      ...deliverableDraft,
-      name: deliverableDraft.name.trim(),
-      description: deliverableDraft.description.trim(),
-      ownerFunction: deliverableDraft.ownerFunction.trim(),
-      dueAt: deliverableDraft.dueAt || null
-    });
-    setDeliverableDraft({
-      name: "",
-      description: "",
-      dueAt: "",
-      ownerFunction: "Contracts",
-      status: "NotStarted"
-    });
+    submittingDeliverable.current = true;
+    try {
+      const saved = await onSaveDeliverable(selectedContract.id, null, {
+        ...deliverableDraft,
+        name: deliverableDraft.name.trim(),
+        description: deliverableDraft.description.trim(),
+        ownerFunction: deliverableDraft.ownerFunction.trim(),
+        dueAt: deliverableDraft.dueAt || null
+      });
+      if (saved) {
+        setDeliverableDraft({
+          name: "",
+          description: "",
+          dueAt: "",
+          ownerFunction: "Contracts",
+          status: "NotStarted"
+        });
+      }
+    } finally {
+      submittingDeliverable.current = false;
+    }
   }
 
   async function updateDeliverableStatus(deliverable: ContractDeliverable, status: string) {
@@ -5312,52 +5369,102 @@ function ContractsView({
           </form>
           {deliverableStatus === "failed" ? (
             <Alert title="Deliverable action failed" tone="danger">
-              {deliverableMessage || "The deliverable register was not updated."}
+              {deliverableMessage?.text || "The deliverable register was not updated."}
             </Alert>
-          ) : deliverableMessage ? (
-            <p className="form-status form-status--ok">{deliverableMessage}</p>
+          ) : deliverableMessage && !deliverableMessage.updatedDeliverableId ? (
+            <p className="form-status form-status--ok">{deliverableMessage.text}</p>
           ) : null}
           <div className="deliverable-list">
             {contractDeliverables.length > 0 ? (
-              contractDeliverables.map((deliverable) => (
-                <article
-                  className={deliverable.isOverdue ? "deliverable-item deliverable-item--overdue" : "deliverable-item"}
-                  key={deliverable.id}
-                >
-                  <div>
-                    <strong>{deliverable.name}</strong>
-                    <div className="scan-pill-row">
-                      <StatusPill label={formatEnumLabel(deliverable.status)} tone={statusTone(deliverable.status)} />
-                      {deliverable.isOverdue ? (<StatusPill label="Overdue" tone="danger" /> ): null}
-                    </div>
-                    <ScanMeta
-                      items={[
-                        { label: "Owner", value: formatOwnerLabel(deliverable.ownerFunction) },
-                        { label: "Due", value: deliverable.dueAt ?? "No due date", tone: deliverable.isOverdue ? "danger" : "neutral" }
-                      ]}
-                    />
-                    <span className="legacy-summary">
-                      {formatOwnerLabel(deliverable.ownerFunction)} · {" "}
-                      {deliverable.dueAt ?? "No due date"}
-                      {deliverable.isOverdue ? " · Overdue" : ""}
-                    </span>
-                    {deliverable.description ? (<p>{deliverable.description}</p> ): null}
-                  </div>
-                  <select
-                    aria-label={`Status for ${deliverable.name}`}
-                    value={deliverable.status}
-                    onChange={(event) => void updateDeliverableStatus(deliverable, event.target.value)}
-                    disabled={deliverableDisabled}
+              contractDeliverables.map((deliverable) => {
+                const retained = canManageContracts && contractDeliverables.find((candidate) =>
+                  candidate.id !== deliverable.id && candidate.contractId === deliverable.contractId &&
+                  candidate.name === deliverable.name && candidate.description === deliverable.description &&
+                  candidate.dueAt === deliverable.dueAt && candidate.ownerFunction === deliverable.ownerFunction &&
+                  candidate.status === deliverable.status);
+                return (
+                  <article
+                    className={deliverable.isOverdue ? "deliverable-item deliverable-item--overdue" : "deliverable-item"}
+                    key={deliverable.id}
                   >
-                    <option value="NotStarted">Not started</option>
-                    <option value="InProgress">In progress</option>
-                    <option value="Submitted">Submitted</option>
-                    <option value="Accepted">Accepted</option>
-                    <option value="Late">Late</option>
-                    <option value="Waived">Waived</option>
-                  </select>
-                </article>
-              ))
+                    <div>
+                      <strong>{deliverable.name}</strong>
+                      <div className="scan-pill-row">
+                        <StatusPill label={formatEnumLabel(deliverable.status)} tone={statusTone(deliverable.status)} />
+                        {deliverable.isOverdue ? (<StatusPill label="Overdue" tone="danger" /> ): null}
+                      </div>
+                      <div role="status">
+                        {deliverableMessage?.updatedDeliverableId === deliverable.id ? (
+                          <div className="form-status form-status--ok">{deliverableMessage.text}</div>
+                        ) : null}
+                      </div>
+                      <ScanMeta
+                        items={[
+                          { label: "Owner", value: formatOwnerLabel(deliverable.ownerFunction) },
+                          { label: "Due", value: deliverable.dueAt ?? "No due date", tone: deliverable.isOverdue ? "danger" : "neutral" }
+                        ]}
+                      />
+                      <span className="legacy-summary">
+                        {formatOwnerLabel(deliverable.ownerFunction)} · {" "}
+                        {deliverable.dueAt ?? "No due date"}
+                        {deliverable.isOverdue ? " · Overdue" : ""}
+                      </span>
+                      {deliverable.description ? (<p>{deliverable.description}</p> ): null}
+                    </div>
+                    <select
+                      aria-label={`Status for ${deliverable.name}`}
+                      value={deliverable.status}
+                      onChange={(event) => void updateDeliverableStatus(deliverable, event.target.value)}
+                      disabled={deliverableDisabled}
+                    >
+                      <option value="NotStarted">Not started</option>
+                      <option value="InProgress">In progress</option>
+                      <option value="Submitted">Submitted</option>
+                      <option value="Accepted">Accepted</option>
+                      <option value="Late">Late</option>
+                      <option value="Waived">Waived</option>
+                    </select>
+                    {retained && (confirmDuplicateId === deliverable.id ? (
+                      <div>
+                        <p>Remove this copy and keep the matching deliverable and its calendar task?</p>
+                        <button type="button" disabled={deliverableDisabled} onClick={() => {
+                          setConfirmDuplicateId(null);
+                          void onArchiveDuplicateDeliverable(deliverable, retained);
+                        }}>
+                          Confirm removal
+                        </button>
+                        <button type="button" onClick={() => setConfirmDuplicateId(null)}>Cancel</button>
+                      </div>
+                    ) : (
+                      <button type="button" disabled={deliverableDisabled} onClick={() => setConfirmDuplicateId(deliverable.id)}>
+                        Remove duplicate
+                      </button>
+                    ))}
+                    {canManageContracts && !retained && (deliverableArchive?.id === deliverable.id ? (
+                      <div>
+                        <p>Archive this deliverable and close its calendar reminder?</p>
+                        <label>
+                          Archive reason
+                          <textarea maxLength={600} disabled={deliverableDisabled} value={deliverableArchive.reason}
+                            onChange={(event) => setDeliverableArchive({ id: deliverable.id, reason: event.target.value })} />
+                        </label>
+                        <button type="button" disabled={deliverableDisabled || !deliverableArchive.reason.trim()} onClick={async () => {
+                          if (await onArchiveDeliverable(deliverable, deliverableArchive.reason.trim())) {
+                            setDeliverableArchive(null);
+                          }
+                        }}>
+                          Confirm archive
+                        </button>
+                        <button type="button" disabled={deliverableDisabled} onClick={() => setDeliverableArchive(null)}>Cancel</button>
+                      </div>
+                    ) : (
+                      <button type="button" disabled={deliverableDisabled} onClick={() => setDeliverableArchive({ id: deliverable.id, reason: "" })}>
+                        Archive
+                      </button>
+                    ))}
+                  </article>
+                );
+              })
             ) : (
               <EmptyState title="No deliverables yet" body="Add due dates and owners so contract obligations appear on the calendar." />
             )}

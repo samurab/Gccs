@@ -2,6 +2,7 @@ using System.Text.Json;
 using Gccs.Application.Common;
 using Gccs.Infrastructure.Common;
 using Gccs.Application.Contracts;
+using Gccs.Application.Tasks;
 using Gccs.Application.NoCui;
 using Gccs.Application.Security;
 using Gccs.Domain.Common;
@@ -78,7 +79,7 @@ public sealed class EfContractRepository(GccsDbContext dbContext, ICurrentTenant
 
         return await dbContext.Set<ContractDeliverableEntity>()
             .AsNoTracking()
-            .Where(deliverable => deliverable.ContractId == contractId)
+            .Where(deliverable => deliverable.ContractId == contractId && deliverable.ArchivedAt == null)
             .OrderBy(deliverable => deliverable.DueAt ?? DateOnly.MaxValue)
             .ThenBy(deliverable => deliverable.Name)
             .Select(deliverable => ToDeliverableDto(deliverable))
@@ -683,19 +684,39 @@ public sealed class EfContractRepository(GccsDbContext dbContext, ICurrentTenant
         return ToClauseCandidateDto(candidate);
     }
 
-    public async Task<ContractDeliverableDto?> CreateDeliverableAsync(
+    public async Task<bool> LockDeliverableContractAsync(Guid contractId, CancellationToken cancellationToken)
+    {
+        if (!dbContext.Database.IsNpgsql())
+        {
+            return await ExistsCurrentTenantAsync(contractId, cancellationToken);
+        }
+
+        if (dbContext.Database.CurrentTransaction is null)
+        {
+            throw new InvalidOperationException("Deliverable mutations require a transaction.");
+        }
+
+        var contracts = await dbContext.Contracts.FromSqlInterpolated(
+            $"SELECT * FROM gccs.contracts WHERE id = {contractId} AND tenant_id = {tenantContext.TenantId} FOR UPDATE")
+            .AsNoTracking()
+            .ToArrayAsync(cancellationToken);
+        return contracts.Length == 1;
+    }
+
+    public async Task<(ContractDeliverableDto Deliverable, bool Created)> CreateDeliverableAsync(
         Guid contractId,
         UpsertContractDeliverableRequest request,
         Guid actorUserId,
         CancellationToken cancellationToken = default)
     {
-        var contractExists = await dbContext.Contracts.AnyAsync(
-            contract => contract.TenantId == tenantContext.TenantId && contract.Id == contractId,
-            cancellationToken);
-
-        if (!contractExists)
+        var existing = await ActiveDeliverables(contractId)
+            .Where(item => item.Name == request.Name && item.Description == request.Description &&
+                item.DueAt == request.DueAt && item.OwnerFunction == request.OwnerFunction && item.Status == request.Status)
+            .OrderBy(item => item.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (existing is not null)
         {
-            return null;
+            return (ToDeliverableDto(existing), false);
         }
 
         var deliverable = new ContractDeliverableEntity
@@ -706,9 +727,9 @@ public sealed class EfContractRepository(GccsDbContext dbContext, ICurrentTenant
 
         Apply(deliverable, request);
         dbContext.Set<ContractDeliverableEntity>().Add(deliverable);
-        SyncDeliverableTask(contractId, deliverable, actorUserId);
+        await SyncDeliverableTaskAsync(deliverable, actorUserId, cancellationToken);
         await dbContext.SaveChangesAsync(cancellationToken);
-        return ToDeliverableDto(deliverable);
+        return (ToDeliverableDto(deliverable), true);
     }
 
     public async Task<ContractDeliverableDto?> UpdateDeliverableAsync(
@@ -718,15 +739,8 @@ public sealed class EfContractRepository(GccsDbContext dbContext, ICurrentTenant
         Guid actorUserId,
         CancellationToken cancellationToken = default)
     {
-        var deliverable = await dbContext.Set<ContractDeliverableEntity>()
-            .Include(item => item.Contract)
-            .SingleOrDefaultAsync(
-                item =>
-                    item.Id == deliverableId &&
-                    item.ContractId == contractId &&
-                    item.Contract != null &&
-                    item.Contract.TenantId == tenantContext.TenantId,
-                cancellationToken);
+        var deliverable = await ActiveDeliverables(contractId)
+            .SingleOrDefaultAsync(item => item.Id == deliverableId, cancellationToken);
 
         if (deliverable is null)
         {
@@ -734,10 +748,78 @@ public sealed class EfContractRepository(GccsDbContext dbContext, ICurrentTenant
         }
 
         Apply(deliverable, request);
-        SyncDeliverableTask(contractId, deliverable, actorUserId);
+        await SyncDeliverableTaskAsync(deliverable, actorUserId, cancellationToken);
         await dbContext.SaveChangesAsync(cancellationToken);
         return ToDeliverableDto(deliverable);
     }
+
+    public async Task<(ContractDeliverableDto? Deliverable, Guid? TaskId, string? PreviousTaskStatus)> ArchiveDeliverableAsync(
+        Guid contractId,
+        Guid deliverableId,
+        Guid actorUserId,
+        CancellationToken cancellationToken)
+    {
+        var deliverable = await ActiveDeliverables(contractId)
+            .SingleOrDefaultAsync(item => item.Id == deliverableId, cancellationToken);
+        return deliverable is null
+            ? (null, null, null)
+            : await ArchiveOwnedDeliverableAsync(deliverable, actorUserId, cancellationToken);
+    }
+
+    public async Task<(ContractDeliverableDto? Deliverable, Guid? TaskId, string? PreviousTaskStatus)> ArchiveDuplicateDeliverableAsync(
+        Guid contractId,
+        Guid deliverableId,
+        Guid retainedDeliverableId,
+        Guid actorUserId,
+        CancellationToken cancellationToken)
+    {
+        var copies = await ActiveDeliverables(contractId)
+            .Where(item => item.Id == deliverableId || item.Id == retainedDeliverableId)
+            .ToArrayAsync(cancellationToken);
+        if (copies.Length != 2)
+        {
+            return (null, null, null);
+        }
+
+        var duplicate = copies.Single(item => item.Id == deliverableId);
+        var retained = copies.Single(item => item.Id == retainedDeliverableId);
+        if (duplicate.Name != retained.Name || duplicate.Description != retained.Description ||
+            duplicate.DueAt != retained.DueAt || duplicate.OwnerFunction != retained.OwnerFunction ||
+            duplicate.Status != retained.Status)
+        {
+            throw new ContractValidationException(new Dictionary<string, string[]>
+            {
+                ["retainedDeliverableId"] = ["Only matching deliverables can be removed as duplicates."]
+            });
+        }
+
+        return await ArchiveOwnedDeliverableAsync(duplicate, actorUserId, cancellationToken);
+    }
+
+    private async Task<(ContractDeliverableDto Deliverable, Guid? TaskId, string? PreviousTaskStatus)> ArchiveOwnedDeliverableAsync(
+        ContractDeliverableEntity deliverable,
+        Guid actorUserId,
+        CancellationToken cancellationToken)
+    {
+        var reminder = await LockOwnedReminderAsync(deliverable, cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        string? previousTaskStatus = null;
+        if (reminder is not null && reminder.Status is not ComplianceTaskStatus.Done and not ComplianceTaskStatus.Canceled)
+        {
+            previousTaskStatus = ComplianceTaskStatusCodec.Format(reminder.Status);
+            reminder.Status = ComplianceTaskStatus.Canceled;
+            reminder.UpdatedAt = now;
+            reminder.UpdatedByUserId = actorUserId;
+        }
+
+        deliverable.ArchivedAt = now;
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return (ToDeliverableDto(deliverable), reminder?.Id, previousTaskStatus);
+    }
+
+    private IQueryable<ContractDeliverableEntity> ActiveDeliverables(Guid contractId) =>
+        dbContext.Set<ContractDeliverableEntity>().Where(item => item.ContractId == contractId &&
+            item.Contract != null && item.Contract.TenantId == tenantContext.TenantId && item.ArchivedAt == null);
 
     public async Task<ContractClauseDto?> AttachClauseAsync(
         Guid contractId,
@@ -977,30 +1059,32 @@ public sealed class EfContractRepository(GccsDbContext dbContext, ICurrentTenant
         entity.Status = request.Status;
     }
 
-    private void SyncDeliverableTask(Guid contractId, ContractDeliverableEntity deliverable, Guid actorUserId)
+    private async Task SyncDeliverableTaskAsync(
+        ContractDeliverableEntity deliverable,
+        Guid actorUserId,
+        CancellationToken cancellationToken)
     {
-        if (deliverable.DueAt is null)
-        {
-            return;
-        }
-
-        var task = dbContext.ComplianceTasks.Local.FirstOrDefault(task => task.ContractId == contractId && task.Title == deliverable.Name) ??
-            dbContext.ComplianceTasks.FirstOrDefault(task => task.ContractId == contractId && task.Title == deliverable.Name);
+        var task = await LockOwnedReminderAsync(deliverable, cancellationToken);
         var now = DateTimeOffset.UtcNow;
-
         if (task is null)
         {
+            if (deliverable.DueAt is null)
+            {
+                return;
+            }
+
             task = new ComplianceTaskEntity
             {
                 Id = Guid.NewGuid(),
                 TenantId = tenantContext.TenantId,
-                ContractId = contractId,
+                ContractId = deliverable.ContractId,
                 Type = ComplianceTaskType.CalendarReminder,
                 RiskLevel = RiskLevel.Medium,
                 CreatedAt = now,
                 CreatedByUserId = actorUserId
             };
             dbContext.ComplianceTasks.Add(task);
+            deliverable.CalendarReminderTaskId = task.Id;
         }
         else
         {
@@ -1012,7 +1096,32 @@ public sealed class EfContractRepository(GccsDbContext dbContext, ICurrentTenant
         task.Description = deliverable.Description;
         task.OwnerFunction = deliverable.OwnerFunction;
         task.DueAt = deliverable.DueAt;
-        task.Status = IsComplete(deliverable.Status) ? ComplianceTaskStatus.Done : ComplianceTaskStatus.Open;
+        task.Status = deliverable.DueAt is null
+            ? ComplianceTaskStatus.Canceled
+            : IsComplete(deliverable.Status) ? ComplianceTaskStatus.Done : ComplianceTaskStatus.Open;
+    }
+
+    private async Task<ComplianceTaskEntity?> LockOwnedReminderAsync(
+        ContractDeliverableEntity deliverable,
+        CancellationToken cancellationToken)
+    {
+        if (deliverable.CalendarReminderTaskId is not Guid taskId)
+        {
+            return null;
+        }
+
+        var tenantId = tenantContext.TenantId;
+        var contractId = deliverable.ContractId;
+        var task = dbContext.Database.IsNpgsql()
+            ? (await dbContext.ComplianceTasks.FromSqlInterpolated(
+                $"SELECT * FROM gccs.compliance_tasks WHERE id = {taskId} AND tenant_id = {tenantId} AND contract_id = {contractId} FOR UPDATE")
+                .ToArrayAsync(cancellationToken)).SingleOrDefault()
+            : await dbContext.ComplianceTasks.SingleOrDefaultAsync(
+                item => item.Id == taskId && item.TenantId == tenantId && item.ContractId == contractId, cancellationToken);
+
+        return task is { Type: ComplianceTaskType.CalendarReminder, ObligationId: null, ControlId: null, EvidenceItemId: null }
+            ? task
+            : null;
     }
 
     private static ContractDto ToDto(ContractEntity entity) =>

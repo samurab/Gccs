@@ -505,14 +505,21 @@ public sealed partial class ContractService(
     {
         var normalized = NormalizeDeliverable(request);
         ValidateDeliverable(normalized);
-        var deliverable = await repository.CreateDeliverableAsync(contractId, normalized, actorUserId, cancellationToken);
-
-        if (deliverable is not null)
+        return await transaction.ExecuteAsync<ContractDeliverableDto?>(async token =>
         {
-            await WriteDeliverableAuditAsync(deliverable, actorUserId, AuditAction.Created, cancellationToken);
-        }
+            if (!await repository.LockDeliverableContractAsync(contractId, token))
+            {
+                return null;
+            }
 
-        return deliverable;
+            var (deliverable, created) = await repository.CreateDeliverableAsync(contractId, normalized, actorUserId, token);
+            if (created)
+            {
+                await WriteDeliverableAuditAsync(deliverable, actorUserId, AuditAction.Created, token);
+            }
+
+            return deliverable;
+        }, cancellationToken);
     }
 
     public async Task<ContractDeliverableDto?> UpdateDeliverableAsync(
@@ -524,14 +531,120 @@ public sealed partial class ContractService(
     {
         var normalized = NormalizeDeliverable(request);
         ValidateDeliverable(normalized);
-        var deliverable = await repository.UpdateDeliverableAsync(contractId, deliverableId, normalized, actorUserId, cancellationToken);
-
-        if (deliverable is not null)
+        return await transaction.ExecuteAsync<ContractDeliverableDto?>(async token =>
         {
-            await WriteDeliverableAuditAsync(deliverable, actorUserId, AuditAction.Updated, cancellationToken);
+            if (!await repository.LockDeliverableContractAsync(contractId, token))
+            {
+                return null;
+            }
+
+            var deliverable = await repository.UpdateDeliverableAsync(contractId, deliverableId, normalized, actorUserId, token);
+            if (deliverable is not null)
+            {
+                await WriteDeliverableAuditAsync(deliverable, actorUserId, AuditAction.Updated, token);
+            }
+
+            return deliverable;
+        }, cancellationToken);
+    }
+
+    public Task<ContractDeliverableDto?> ArchiveDeliverableAsync(
+        Guid contractId,
+        Guid deliverableId,
+        ArchiveContractDeliverableRequest request,
+        Guid actorUserId,
+        CancellationToken cancellationToken = default)
+    {
+        var reason = request.Reason?.Trim() ?? string.Empty;
+        if (reason.Length == 0 || reason.Length > 600)
+        {
+            throw new ContractValidationException(new Dictionary<string, string[]>
+            {
+                ["reason"] = ["Enter an archive reason between 1 and 600 characters."]
+            });
         }
 
-        return deliverable;
+        return transaction.ExecuteAsync<ContractDeliverableDto?>(async token =>
+        {
+            if (!await repository.LockDeliverableContractAsync(contractId, token))
+            {
+                return null;
+            }
+
+            var (deliverable, taskId, previousTaskStatus) = await repository.ArchiveDeliverableAsync(
+                contractId, deliverableId, actorUserId, token);
+            if (deliverable is null)
+            {
+                return null;
+            }
+
+            await auditEventWriter.WriteAsync(currentTenant.TenantId, actorUserId, AuditAction.Archived,
+                "ContractDeliverable", deliverable.Id.ToString(), "Contract deliverable archived.",
+                new Dictionary<string, string>
+                {
+                    ["contractId"] = contractId.ToString(),
+                    ["reason"] = reason,
+                    ["calendarTaskId"] = taskId?.ToString() ?? string.Empty
+                }, token);
+            await WriteCanceledReminderAuditAsync(contractId, deliverable.Id, taskId, previousTaskStatus, actorUserId, token);
+
+            return deliverable;
+        }, cancellationToken);
+    }
+
+    public Task<ContractDeliverableDto?> ArchiveDuplicateDeliverableAsync(
+        Guid contractId,
+        Guid deliverableId,
+        Guid retainedDeliverableId,
+        Guid actorUserId,
+        CancellationToken cancellationToken = default) =>
+        transaction.ExecuteAsync<ContractDeliverableDto?>(async token =>
+        {
+            if (!await repository.LockDeliverableContractAsync(contractId, token))
+            {
+                return null;
+            }
+
+            var (duplicate, taskId, previousTaskStatus) = await repository.ArchiveDuplicateDeliverableAsync(
+                contractId, deliverableId, retainedDeliverableId, actorUserId, token);
+            if (duplicate is not null)
+            {
+                await auditEventWriter.WriteAsync(currentTenant.TenantId, actorUserId, AuditAction.Archived,
+                    "ContractDeliverable", duplicate.Id.ToString(), "Duplicate contract deliverable archived.",
+                    new Dictionary<string, string>
+                    {
+                        ["contractId"] = contractId.ToString(),
+                        ["retainedDeliverableId"] = retainedDeliverableId.ToString(),
+                        ["calendarTaskId"] = taskId?.ToString() ?? string.Empty
+                    }, token);
+                await WriteCanceledReminderAuditAsync(contractId, duplicate.Id, taskId, previousTaskStatus, actorUserId, token);
+            }
+
+            return duplicate;
+        }, cancellationToken);
+
+    private Task WriteCanceledReminderAuditAsync(
+        Guid contractId,
+        Guid deliverableId,
+        Guid? taskId,
+        string? previousTaskStatus,
+        Guid actorUserId,
+        CancellationToken cancellationToken)
+    {
+        if (taskId is null || previousTaskStatus is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        return auditEventWriter.WriteAsync(currentTenant.TenantId, actorUserId, AuditAction.Updated,
+            "ComplianceTask", taskId.Value.ToString(), "Calendar reminder canceled when its deliverable was archived.",
+            new Dictionary<string, string>
+            {
+                ["contractId"] = contractId.ToString(),
+                ["deliverableId"] = deliverableId.ToString(),
+                ["previousStatus"] = previousTaskStatus,
+                ["status"] = "canceled"
+            }, cancellationToken);
     }
 
     public async Task<ContractClauseDto?> AttachClauseAsync(
@@ -1205,7 +1318,9 @@ public interface IContractRepository
         Guid contractId,
         CancellationToken cancellationToken = default);
 
-    Task<ContractDeliverableDto?> CreateDeliverableAsync(
+    Task<bool> LockDeliverableContractAsync(Guid contractId, CancellationToken cancellationToken);
+
+    Task<(ContractDeliverableDto Deliverable, bool Created)> CreateDeliverableAsync(
         Guid contractId,
         UpsertContractDeliverableRequest request,
         Guid actorUserId,
@@ -1217,6 +1332,19 @@ public interface IContractRepository
         UpsertContractDeliverableRequest request,
         Guid actorUserId,
         CancellationToken cancellationToken = default);
+
+    Task<(ContractDeliverableDto? Deliverable, Guid? TaskId, string? PreviousTaskStatus)> ArchiveDeliverableAsync(
+        Guid contractId,
+        Guid deliverableId,
+        Guid actorUserId,
+        CancellationToken cancellationToken);
+
+    Task<(ContractDeliverableDto? Deliverable, Guid? TaskId, string? PreviousTaskStatus)> ArchiveDuplicateDeliverableAsync(
+        Guid contractId,
+        Guid deliverableId,
+        Guid retainedDeliverableId,
+        Guid actorUserId,
+        CancellationToken cancellationToken);
 
     Task<ContractClauseDto?> AttachClauseAsync(
         Guid contractId,

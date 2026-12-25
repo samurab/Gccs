@@ -1550,6 +1550,12 @@ public sealed class GccsDbContext(DbContextOptions<GccsDbContext> options) : DbC
             entity.ToTable("contract_deliverables");
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => new { x.ContractId, x.DueAt });
+            entity.HasIndex(x => x.CalendarReminderTaskId).IsUnique()
+                .HasDatabaseName("ix_contract_deliverables_calendar_reminder_task_id");
+            entity.HasOne<ComplianceTaskEntity>().WithOne()
+                .HasForeignKey<ContractDeliverableEntity>(x => x.CalendarReminderTaskId)
+                .OnDelete(DeleteBehavior.SetNull)
+                .HasConstraintName("fk_contract_deliverables_calendar_reminder");
             entity.HasOne(x => x.Contract).WithMany(x => x.Deliverables).HasForeignKey(x => x.ContractId).OnDelete(DeleteBehavior.Cascade);
         });
 

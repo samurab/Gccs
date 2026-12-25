@@ -24,6 +24,8 @@ const {
   createSubcontractorFlowDownMock,
   createSubcontractorMock,
   createContractDeliverableMock,
+  archiveContractDeliverableMock,
+  archiveDuplicateContractDeliverableMock,
   createContractMock,
   createContractDocumentMock,
   createCuiReadyApprovalChecklistMock,
@@ -139,6 +141,8 @@ const {
   assignContractObligationOwnerMock: vi.fn(),
   attachContractClauseMock: vi.fn(),
   createContractDeliverableMock: vi.fn(),
+  archiveContractDeliverableMock: vi.fn(),
+  archiveDuplicateContractDeliverableMock: vi.fn(),
   createCmmcAssessmentMock: vi.fn(),
   createCmmcPoamItemMock: vi.fn(),
   createSprsScoreCalculationMock: vi.fn(),
@@ -860,6 +864,8 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   createSubcontractorFlowDown: createSubcontractorFlowDownMock,
   createSubcontractor: createSubcontractorMock,
   createContractDeliverable: createContractDeliverableMock,
+  archiveContractDeliverable: archiveContractDeliverableMock,
+  archiveDuplicateContractDeliverable: archiveDuplicateContractDeliverableMock,
   createContract: createContractMock,
   uploadContractDocumentFile: createContractDocumentMock,
   createCuiReadyApprovalChecklist: createCuiReadyApprovalChecklistMock,
@@ -1063,6 +1069,8 @@ describe("App", () => {
     createSubcontractorFlowDownMock.mockReset();
     createSubcontractorMock.mockReset();
     createContractDeliverableMock.mockReset();
+    archiveContractDeliverableMock.mockReset();
+    archiveDuplicateContractDeliverableMock.mockReset();
     createContractMock.mockReset();
     createContractDocumentMock.mockReset();
     createCuiReadyApprovalChecklistMock.mockReset();
@@ -2672,7 +2680,9 @@ describe("App", () => {
     await user.selectOptions(deliverableOwnerSelect, "Compliance");
     await user.type(screen.getByLabelText("Due date"), "2026-08-15");
     await user.type(screen.getByLabelText("Deliverable description"), "Closeout evidence and deliverable package.");
-    await user.click(screen.getByRole("button", { name: /add deliverable/i }));
+    await user.dblClick(screen.getByRole("button", { name: /add deliverable/i }));
+
+    expect(createContractDeliverableMock).toHaveBeenCalledTimes(1);
 
     expect(createContractDeliverableMock).toHaveBeenCalledWith(
       contract.id,
@@ -2695,6 +2705,61 @@ describe("App", () => {
         status: "Submitted"
       })
     );
+    const updatedRow = within(screen.getByText("Monthly status report").closest("article")!);
+    const confirmation = await updatedRow.findByText("Deliverable updated.");
+    expect(updatedRow.getByRole("status")).toContainElement(confirmation);
+    expect(confirmation).toBeVisible();
+    expect(updatedRow.getByText("Submitted", { selector: "span" })).toBeVisible();
+  });
+
+  it("archives a standalone deliverable with a reason and keeps the other row", async () => {
+    getComplianceOverviewMock.mockResolvedValueOnce(overview);
+    getCurrentUserAccessMock.mockResolvedValueOnce(allWorkflowAccess);
+    getContractsMock.mockResolvedValueOnce([contract]);
+    const extra = { ...contractDeliverable, id: "extra-deliverable", name: "Extra March reminder" };
+    getContractDeliverablesMock.mockResolvedValueOnce([contractDeliverable, extra]);
+    archiveContractDeliverableMock.mockResolvedValueOnce({ data: extra, error: null });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("link", { name: /contracts/i }));
+    const extraRow = (await screen.findByText(extra.name)).closest("article")!;
+    await user.click(within(extraRow).getByRole("button", { name: /^Archive$/ }));
+    const confirm = within(extraRow).getByRole("button", { name: "Confirm archive" });
+    expect(confirm).toBeDisabled();
+    await user.type(within(extraRow).getByLabelText("Archive reason"), "Extra synthetic UAT row");
+    await user.click(confirm);
+
+    expect(archiveContractDeliverableMock).toHaveBeenCalledExactlyOnceWith(contract.id, extra.id, "Extra synthetic UAT row");
+    expect(await screen.findByText("Deliverable archived.")).toBeInTheDocument();
+    expect(extraRow).not.toBeInTheDocument();
+    expect(screen.getByText(contractDeliverable.name)).toBeInTheDocument();
+  });
+
+  it("archives only the selected matching deliverable after confirmation", async () => {
+    getComplianceOverviewMock.mockResolvedValueOnce(overview);
+    getCurrentUserAccessMock.mockResolvedValueOnce(allWorkflowAccess);
+    getContractsMock.mockResolvedValueOnce([contract]);
+    const duplicate = { ...contractDeliverable, id: "duplicate-deliverable" };
+    const distinct = { ...contractDeliverable, id: "distinct-deliverable", description: "Distinct work" };
+    getContractDeliverablesMock.mockResolvedValueOnce([contractDeliverable, duplicate, distinct]);
+    archiveDuplicateContractDeliverableMock.mockResolvedValueOnce({ data: duplicate, error: null });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("link", { name: /contracts/i }));
+    const [originalRow, duplicateRow, distinctRow] = await screen.findAllByRole("article");
+    expect(within(distinctRow).queryByRole("button", { name: "Remove duplicate" })).not.toBeInTheDocument();
+    await user.click(within(duplicateRow).getByRole("button", { name: "Remove duplicate" }));
+    expect(archiveDuplicateContractDeliverableMock).not.toHaveBeenCalled();
+    await user.click(within(duplicateRow).getByRole("button", { name: "Confirm removal" }));
+
+    expect(archiveDuplicateContractDeliverableMock).toHaveBeenCalledExactlyOnceWith(
+      contract.id, duplicate.id, contractDeliverable.id);
+    expect(await screen.findByText(/Duplicate archived/)).toBeInTheDocument();
+    expect(duplicateRow).not.toBeInTheDocument();
+    expect(originalRow).toBeInTheDocument();
+    expect(distinctRow).toBeInTheDocument();
   });
 
   it("TC-9.2.1 and TC-9.2.3 attaches and removes contract clauses with reasons", async () => {

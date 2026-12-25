@@ -1003,6 +1003,8 @@ public sealed class ContractDeliverableEntity
     public DateOnly? DueAt { get; set; }
     public string OwnerFunction { get; set; } = string.Empty;
     public DeliverableStatus Status { get; set; }
+    public DateTimeOffset? ArchivedAt { get; set; }
+    public Guid? CalendarReminderTaskId { get; set; }
 
     public ContractEntity? Contract { get; set; }
 }

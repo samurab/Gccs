@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Gccs.Application.Audit;
+using Gccs.Application.Calendar;
 using Gccs.Application.Contracts;
 using Gccs.Application.Common;
 using Gccs.Application.NoCui;
@@ -17,12 +18,16 @@ using Gccs.Domain.Contracts;
 using Gccs.Domain.Identity;
 using Gccs.Domain.Tenancy;
 using Gccs.Infrastructure.Audit;
+using Gccs.Infrastructure.Calendar;
 using Gccs.Infrastructure.Contracts;
 using Gccs.Infrastructure.NoCui;
 using Gccs.Infrastructure.Persistence;
 using Gccs.Infrastructure.Persistence.Models;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Npgsql;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -1097,28 +1102,422 @@ public sealed class ContractRecordTests : IClassFixture<WebApplicationFactory<Pr
         Assert.Equal([AuditAction.Created, AuditAction.Updated], auditEvents.Select(audit => audit.Action).ToArray());
     }
 
-    private WebApplicationFactory<Program> CreateFactory(string databaseName, Action<GccsDbContext>? seed = null) =>
+    [Fact]
+    public Task Duplicate_deliverable_cleanup_preserves_the_original_task() =>
+        VerifyDuplicateDeliverableWorkflowAsync(null);
+
+    [PostgresFact]
+    [Trait("Category", "PostgresIntegration")]
+    public Task Concurrent_deliverable_submissions_and_cleanup_preserve_the_original_task() =>
+        VerifyDuplicateDeliverableWorkflowAsync(Environment.GetEnvironmentVariable("GCCS_TEST_POSTGRES_CONNECTION")!);
+
+    private async Task VerifyDuplicateDeliverableWorkflowAsync(string? postgresConnection)
+    {
+        var tenantId = Guid.NewGuid();
+        var otherTenantId = Guid.NewGuid();
+        var contractId = Guid.NewGuid();
+        var otherContractId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var duplicateId = Guid.NewGuid();
+        var differentId = Guid.NewGuid();
+        var tenantSuffix = contractId.ToString("N");
+        var dueAt = new DateOnly(2026, 8, 31);
+        var request = CreateDeliverableRequest("Monthly status report", dueAt);
+        var failArchiveAudit = false;
+
+        await using var factory = CreateFactory($"deliverables-{tenantSuffix}", db =>
+        {
+            SeedTenant(db, tenantId);
+            SeedTenant(db, otherTenantId);
+            db.Contracts.AddRange(
+                CreateContractEntity(tenantId, $"DUP-{tenantSuffix}", "Delivery contract", contractId),
+                CreateContractEntity(otherTenantId, $"OTHER-{tenantSuffix}", "Other contract", otherContractId));
+        }, postgresConnection, services =>
+        {
+            services.AddScoped<EfAuditEventWriter>();
+            services.AddScoped<IAuditEventWriter>(provider =>
+                new ArchiveAuditTestWriter(provider.GetRequiredService<EfAuditEventWriter>(), (action, entityType) => failArchiveAudit && action == AuditAction.Archived && entityType == "ContractDeliverable"));
+        });
+        using var client = factory.CreateClient();
+        var path = $"/api/contracts/{contractId}/deliverables";
+
+        async Task<ContractDeliverableDto> SubmitAsync()
+        {
+            using var message = CreateRequest(HttpMethod.Post, path, request, tenantId, userId, Permission.ManageContracts);
+            using var response = await client.SendAsync(message);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            return (await response.Content.ReadFromJsonAsync<ContractDeliverableDto>(JsonOptions))!;
+        }
+
+        var submissions = postgresConnection is null
+            ? new[] { await SubmitAsync(), await SubmitAsync() }
+            : await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => SubmitAsync()));
+        var original = submissions[0];
+        Assert.All(submissions, submission => Assert.Equal(original.Id, submission.Id));
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        var rows = db.Set<ContractDeliverableEntity>();
+        Assert.Single(await rows.AsNoTracking().Where(row => row.ContractId == contractId).ToArrayAsync());
+        var task = await db.ComplianceTasks.AsNoTracking().SingleAsync(task => task.ContractId == contractId);
+        ContractDeliverableEntity Copy(Guid id, Guid targetContractId, string description) => new()
+        {
+            Id = id, ContractId = targetContractId, Name = original.Name, Description = description,
+            DueAt = original.DueAt, OwnerFunction = original.OwnerFunction, Status = original.Status
+        };
+        var otherDeliverableId = Guid.NewGuid();
+        rows.AddRange(Copy(duplicateId, contractId, original.Description),
+            Copy(differentId, contractId, "Distinct work"),
+            Copy(otherDeliverableId, otherContractId, original.Description));
+        await db.SaveChangesAsync();
+
+        async Task<HttpStatusCode> ArchiveAsync(Guid removedId, Guid retainedId, Guid callerTenant, Permission permission)
+        {
+            using var message = CreateRequest(HttpMethod.Post, $"{path}/{removedId}/archive-duplicate",
+                new ArchiveDuplicateDeliverableRequest(retainedId), callerTenant, userId, permission);
+            using var response = await client.SendAsync(message);
+            return response.StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.Forbidden, await ArchiveAsync(duplicateId, original.Id, tenantId, Permission.ViewContracts));
+        Assert.Equal(HttpStatusCode.NotFound, await ArchiveAsync(duplicateId, original.Id, otherTenantId, Permission.ManageContracts));
+        Assert.Equal(HttpStatusCode.NotFound, await ArchiveAsync(duplicateId, otherDeliverableId, tenantId, Permission.ManageContracts));
+        Assert.Equal(HttpStatusCode.NotFound, await ArchiveAsync(duplicateId, duplicateId, tenantId, Permission.ManageContracts));
+        Assert.Equal(HttpStatusCode.BadRequest, await ArchiveAsync(differentId, original.Id, tenantId, Permission.ManageContracts));
+        if (postgresConnection is not null)
+        {
+            failArchiveAudit = true;
+            Assert.Equal(HttpStatusCode.InternalServerError,
+                await ArchiveAsync(duplicateId, original.Id, tenantId, Permission.ManageContracts));
+            Assert.Null((await rows.AsNoTracking().SingleAsync(row => row.Id == duplicateId)).ArchivedAt);
+            failArchiveAudit = false;
+        }
+
+        Assert.Equal(HttpStatusCode.OK, await ArchiveAsync(duplicateId, original.Id, tenantId, Permission.ManageContracts));
+        Assert.Equal(HttpStatusCode.NotFound, await ArchiveAsync(duplicateId, original.Id, tenantId, Permission.ManageContracts));
+
+        using var update = CreateRequest(HttpMethod.Put, $"{path}/{duplicateId}", request, tenantId, userId, Permission.ManageContracts);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.SendAsync(update)).StatusCode);
+
+        using var list = CreateRequest(HttpMethod.Get, path, tenantId, userId, Permission.ViewContracts);
+        using var listResponse = await client.SendAsync(list);
+        var active = (await listResponse.Content.ReadFromJsonAsync<ContractDeliverableDto[]>(JsonOptions))!;
+        Assert.Equal(2, active.Length);
+        Assert.Contains(active, row => row == original);
+        Assert.Contains(active, row => row.Id == differentId);
+        Assert.NotNull((await rows.AsNoTracking().SingleAsync(row => row.Id == duplicateId)).ArchivedAt);
+        Assert.Null((await rows.AsNoTracking().SingleAsync(row => row.Id == otherDeliverableId)).ArchivedAt);
+
+        using var calendar = CreateRequest(HttpMethod.Get, $"/api/calendar/events?from=2026-08-01&to=2026-09-15&contractId={contractId}",
+            tenantId, userId, Permission.ViewTasks);
+        using var calendarResponse = await client.SendAsync(calendar);
+        Assert.Equal(HttpStatusCode.OK, calendarResponse.StatusCode);
+        var events = (await calendarResponse.Content.ReadFromJsonAsync<CalendarEventDto[]>(JsonOptions))!;
+        Assert.DoesNotContain(events, item => item.Id == $"deliverable:{duplicateId}");
+        Assert.Contains(events, item => item.Id == $"deliverable:{original.Id}");
+        Assert.DoesNotContain(events, item => item.Id == $"task:{task.Id}");
+
+        var remainingTask = await db.ComplianceTasks.AsNoTracking().SingleAsync(item => item.ContractId == contractId);
+        Assert.Equal(task.Id, remainingTask.Id);
+        Assert.Equal(task.Status, remainingTask.Status);
+        Assert.Equal(task.UpdatedAt, remainingTask.UpdatedAt);
+        Assert.Equal(task.DueAt, remainingTask.DueAt);
+        var audit = await db.AuditLogEntries.AsNoTracking()
+            .Where(item => item.TenantId == tenantId && item.EntityType == "ContractDeliverable").ToArrayAsync();
+        Assert.Equal(original.Id.ToString(), Assert.Single(audit, item => item.Action == AuditAction.Created).EntityId);
+        var archive = Assert.Single(audit, item => item.Action == AuditAction.Archived);
+        Assert.Equal(duplicateId.ToString(), archive.EntityId);
+        Assert.Contains(original.Id.ToString(), archive.MetadataJson, StringComparison.Ordinal);
+        Assert.Equal(2, audit.Length);
+
+        using var newCopyRequest = CreateRequest(HttpMethod.Post, path,
+            request with { Description = "Temporary distinct work" }, tenantId, userId, Permission.ManageContracts);
+        using var newCopyResponse = await client.SendAsync(newCopyRequest);
+        Assert.Equal(HttpStatusCode.Created, newCopyResponse.StatusCode);
+        var newCopy = (await newCopyResponse.Content.ReadFromJsonAsync<ContractDeliverableDto>(JsonOptions))!;
+        using var matchRequest = CreateRequest(HttpMethod.Put, $"{path}/{newCopy.Id}", request,
+            tenantId, userId, Permission.ManageContracts);
+        using var matchResponse = await client.SendAsync(matchRequest);
+        Assert.Equal(HttpStatusCode.OK, matchResponse.StatusCode);
+        var copyReminderId = (await rows.AsNoTracking().SingleAsync(row => row.Id == newCopy.Id)).CalendarReminderTaskId;
+        Assert.NotNull(copyReminderId);
+        Assert.NotEqual(task.Id, copyReminderId);
+        Assert.Equal(HttpStatusCode.OK, await ArchiveAsync(newCopy.Id, original.Id, tenantId, Permission.ManageContracts));
+        Assert.Equal(ComplianceTaskStatus.Canceled, (await db.ComplianceTasks.AsNoTracking()
+            .SingleAsync(item => item.Id == copyReminderId)).Status);
+        Assert.Equal(task.Status, (await db.ComplianceTasks.AsNoTracking().SingleAsync(item => item.Id == task.Id)).Status);
+    }
+
+    [PostgresFact]
+    [Trait("Category", "PostgresIntegration")]
+    public async Task Deliverable_archive_migration_preserves_existing_rows_without_claiming_legacy_reminders()
+    {
+        var connection = new NpgsqlConnectionStringBuilder(
+            Environment.GetEnvironmentVariable("GCCS_TEST_POSTGRES_CONNECTION")!)
+        {
+            Database = $"deliverable_migration_{Guid.NewGuid():N}"
+        };
+        var options = new DbContextOptionsBuilder<GccsDbContext>().UseGccsPostgres(connection.ConnectionString).Options;
+        await using var db = new GccsDbContext(options);
+        var migrator = db.Database.GetService<IMigrator>();
+        const string previous = "20261018171852_AddDurableObjectWriteIntents";
+        const string archive = "20261128203819_ArchiveDuplicateContractDeliverables";
+        await migrator.MigrateAsync(previous);
+
+        var tenantId = Guid.NewGuid();
+        var contractId = Guid.NewGuid();
+        var deliverableId = Guid.NewGuid();
+        var taskId = Guid.NewGuid();
+        const string title = "Legacy delivery";
+        var dueAt = new DateOnly(2026, 8, 31);
+        SeedTenant(db, tenantId);
+        db.Contracts.Add(CreateContractEntity(tenantId, "LEGACY", "Legacy contract", contractId));
+        db.ComplianceTasks.Add(new ComplianceTaskEntity
+        {
+            Id = taskId, TenantId = tenantId, ContractId = contractId, Title = title, DueAt = dueAt,
+            OwnerFunction = "Contracts", Type = ComplianceTaskType.CalendarReminder,
+            Status = ComplianceTaskStatus.Open, RiskLevel = RiskLevel.Medium, CreatedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO gccs.contract_deliverables (id, contract_id, name, description, due_at, owner_function, status)
+            VALUES ({deliverableId}, {contractId}, {title}, '', {dueAt}, 'Contracts', {DeliverableStatus.NotStarted.ToString()})
+            """);
+
+        await migrator.MigrateAsync(archive);
+        Assert.False(db.Database.HasPendingModelChanges());
+        var legacy = await db.Set<ContractDeliverableEntity>().AsNoTracking().SingleAsync();
+        Assert.Equal(deliverableId, legacy.Id);
+        Assert.Null(legacy.ArchivedAt);
+        Assert.Null(legacy.CalendarReminderTaskId);
+        Assert.Equal(ComplianceTaskStatus.Open, (await db.ComplianceTasks.AsNoTracking().SingleAsync()).Status);
+
+        var linkedId = Guid.NewGuid();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO gccs.contract_deliverables
+                (id, contract_id, name, description, due_at, owner_function, status, calendar_reminder_task_id)
+            VALUES ({linkedId}, {contractId}, {title}, '', {dueAt}, 'Contracts', {DeliverableStatus.NotStarted.ToString()}, {taskId})
+            """);
+        var duplicateError = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE gccs.contract_deliverables SET calendar_reminder_task_id = {taskId} WHERE id = {deliverableId}
+            """));
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicateError.SqlState);
+        var missingTaskError = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE gccs.contract_deliverables SET calendar_reminder_task_id = {Guid.NewGuid()} WHERE id = {deliverableId}
+            """));
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, missingTaskError.SqlState);
+
+        await migrator.MigrateAsync(previous);
+        Assert.Equal(2, await db.Set<ContractDeliverableEntity>().CountAsync());
+        Assert.Equal(taskId, (await db.ComplianceTasks.AsNoTracking().SingleAsync()).Id);
+        await migrator.MigrateAsync(archive);
+        Assert.All(await db.Set<ContractDeliverableEntity>().AsNoTracking().ToArrayAsync(),
+            deliverable => Assert.Null(deliverable.CalendarReminderTaskId));
+    }
+
+    [Fact]
+    public Task Archive_closes_only_the_deliverables_own_reminder() =>
+        VerifyDeliverableArchiveAsync(null);
+
+    [PostgresFact]
+    [Trait("Category", "PostgresIntegration")]
+    public Task Deliverable_archive_preserves_the_other_reminder_and_rolls_back_if_audit_fails() =>
+        VerifyDeliverableArchiveAsync(Environment.GetEnvironmentVariable("GCCS_TEST_POSTGRES_CONNECTION")!);
+
+    private async Task VerifyDeliverableArchiveAsync(string? postgresConnection)
+    {
+        var tenantId = Guid.NewGuid();
+        var otherTenantId = Guid.NewGuid();
+        var contractId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var failTaskAudit = false;
+        await using var factory = CreateFactory($"archive-deliverable-{contractId:N}", db =>
+        {
+            SeedTenant(db, tenantId);
+            SeedTenant(db, otherTenantId);
+            db.Contracts.Add(CreateContractEntity(tenantId, $"ARC-{contractId:N}", "Calendar isolation", contractId));
+        }, postgresConnection, services =>
+        {
+            services.AddScoped<EfAuditEventWriter>();
+            services.AddScoped<IAuditEventWriter>(provider =>
+                new ArchiveAuditTestWriter(provider.GetRequiredService<EfAuditEventWriter>(),
+                    (_, entityType) => failTaskAudit && entityType == "ComplianceTask"));
+        });
+        using var client = factory.CreateClient();
+        var path = $"/api/contracts/{contractId}/deliverables";
+
+        async Task<ContractDeliverableDto> CreateAsync(string title, DateOnly dueAt)
+        {
+            using var message = CreateRequest(HttpMethod.Post, path, CreateDeliverableRequest(title, dueAt),
+                tenantId, userId, Permission.ManageContracts);
+            using var response = await client.SendAsync(message);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            return (await response.Content.ReadFromJsonAsync<ContractDeliverableDto>(JsonOptions))!;
+        }
+
+        const string sharedTitle = "Monthly service status report";
+        var extra = await CreateAsync(sharedTitle, new DateOnly(2026, 3, 1));
+        var original = await CreateAsync(sharedTitle, new DateOnly(2026, 8, 31));
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        var extras = db.Set<ContractDeliverableEntity>().AsNoTracking();
+        async Task<ComplianceTaskEntity> FindTaskAsync(Guid deliverableId)
+        {
+            var row = await extras.SingleAsync(item => item.Id == deliverableId);
+            Assert.NotNull(row.CalendarReminderTaskId);
+            return await db.ComplianceTasks.AsNoTracking().SingleAsync(task => task.Id == row.CalendarReminderTaskId);
+        }
+
+        var originalTask = await FindTaskAsync(original.Id);
+        var extraTask = await FindTaskAsync(extra.Id);
+        Assert.NotEqual(originalTask.Id, extraTask.Id);
+
+        var unownedTask = new ComplianceTaskEntity
+        {
+            Id = Guid.NewGuid(), TenantId = tenantId, ContractId = contractId, Title = extraTask.Title,
+            Description = extraTask.Description, OwnerFunction = extraTask.OwnerFunction, DueAt = extraTask.DueAt,
+            Type = ComplianceTaskType.CalendarReminder, Status = ComplianceTaskStatus.Open,
+            RiskLevel = RiskLevel.Medium, CreatedAt = DateTimeOffset.UtcNow, CreatedByUserId = userId
+        };
+        db.ComplianceTasks.Add(unownedTask);
+        await db.SaveChangesAsync();
+
+        using var rename = CreateRequest(HttpMethod.Put, $"{path}/{original.Id}",
+            CreateDeliverableRequest("Renamed status report", original.DueAt!.Value),
+            tenantId, userId, Permission.ManageContracts);
+        using var renameResponse = await client.SendAsync(rename);
+        Assert.Equal(HttpStatusCode.OK, renameResponse.StatusCode);
+        var renamedTask = await FindTaskAsync(original.Id);
+        Assert.Equal(originalTask.Id, renamedTask.Id);
+        Assert.Equal("Renamed status report", renamedTask.Title);
+
+        async Task<HttpStatusCode> ArchiveAsync(
+            Guid id, Guid callerTenant, Permission permission, string reason = "Extra synthetic UAT row")
+        {
+            using var message = CreateRequest(HttpMethod.Post, $"{path}/{id}/archive",
+                new ArchiveContractDeliverableRequest(reason), callerTenant, userId, permission);
+            using var response = await client.SendAsync(message);
+            return response.StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.Forbidden, await ArchiveAsync(extra.Id, tenantId, Permission.ViewContracts));
+        Assert.Equal(HttpStatusCode.NotFound, await ArchiveAsync(extra.Id, otherTenantId, Permission.ManageContracts));
+        Assert.Equal(HttpStatusCode.BadRequest, await ArchiveAsync(extra.Id, tenantId, Permission.ManageContracts, " "));
+
+        if (postgresConnection is not null)
+        {
+            failTaskAudit = true;
+            Assert.Equal(HttpStatusCode.InternalServerError, await ArchiveAsync(extra.Id, tenantId, Permission.ManageContracts));
+            Assert.Null((await extras.SingleAsync(row => row.Id == extra.Id)).ArchivedAt);
+            Assert.Equal(extraTask.Status, (await FindTaskAsync(extra.Id)).Status);
+            Assert.False(await db.AuditLogEntries.AnyAsync(item => item.TenantId == tenantId && item.Action == AuditAction.Archived));
+            failTaskAudit = false;
+        }
+
+        Assert.Equal(HttpStatusCode.OK, await ArchiveAsync(extra.Id, tenantId, Permission.ManageContracts));
+        Assert.Equal(HttpStatusCode.NotFound, await ArchiveAsync(extra.Id, tenantId, Permission.ManageContracts));
+        Assert.NotNull((await extras.SingleAsync(row => row.Id == extra.Id)).ArchivedAt);
+        Assert.Null((await extras.SingleAsync(row => row.Id == original.Id)).ArchivedAt);
+        var closedTask = await FindTaskAsync(extra.Id);
+        Assert.Equal(extraTask.Id, closedTask.Id);
+        Assert.Equal(ComplianceTaskStatus.Canceled, closedTask.Status);
+        var retainedTask = await FindTaskAsync(original.Id);
+        Assert.Equal(originalTask.Id, retainedTask.Id);
+        Assert.Equal(originalTask.Status, retainedTask.Status);
+        Assert.Equal(renamedTask.UpdatedAt, retainedTask.UpdatedAt);
+        Assert.Equal(originalTask.DueAt, retainedTask.DueAt);
+        var untouched = await db.ComplianceTasks.AsNoTracking().SingleAsync(task => task.Id == unownedTask.Id);
+        Assert.Equal(ComplianceTaskStatus.Open, untouched.Status);
+        Assert.Null(untouched.UpdatedAt);
+
+        var audit = await db.AuditLogEntries.AsNoTracking().Where(item => item.TenantId == tenantId).ToArrayAsync();
+        var archive = Assert.Single(audit, item => item.Action == AuditAction.Archived);
+        Assert.Equal(extra.Id.ToString(), archive.EntityId);
+        Assert.Contains("Extra synthetic UAT row", archive.MetadataJson, StringComparison.Ordinal);
+        Assert.Contains(extraTask.Id.ToString(), archive.MetadataJson, StringComparison.Ordinal);
+        var taskAudit = Assert.Single(audit, item => item.EntityType == "ComplianceTask");
+        Assert.Equal(extraTask.Id.ToString(), taskAudit.EntityId);
+        Assert.Contains("canceled", taskAudit.MetadataJson, StringComparison.Ordinal);
+
+        using var calendar = CreateRequest(HttpMethod.Get, $"/api/calendar/events?from=2026-03-01&to=2026-09-15&contractId={contractId}",
+            tenantId, userId, Permission.ViewTasks);
+        using var calendarResponse = await client.SendAsync(calendar);
+        Assert.Equal(HttpStatusCode.OK, calendarResponse.StatusCode);
+        var events = (await calendarResponse.Content.ReadFromJsonAsync<CalendarEventDto[]>(JsonOptions))!;
+        Assert.DoesNotContain(events, item => item.Id == $"deliverable:{extra.Id}");
+        Assert.Contains(events, item => item.Id == $"deliverable:{original.Id}");
+        Assert.Contains(events, item => item.Id == $"task:{extraTask.Id}" && item.Status == "canceled");
+        Assert.DoesNotContain(events, item => item.Id == $"task:{originalTask.Id}");
+        Assert.Contains(events, item => item.Id == $"task:{unownedTask.Id}" && item.Status == "open");
+
+        var legacyId = Guid.NewGuid();
+        db.Set<ContractDeliverableEntity>().Add(new ContractDeliverableEntity
+        {
+            Id = legacyId, ContractId = contractId, Name = unownedTask.Title, Description = unownedTask.Description,
+            DueAt = unownedTask.DueAt, OwnerFunction = unownedTask.OwnerFunction, Status = DeliverableStatus.NotStarted
+        });
+        await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.OK, await ArchiveAsync(legacyId, tenantId, Permission.ManageContracts));
+        Assert.NotNull((await extras.SingleAsync(row => row.Id == legacyId)).ArchivedAt);
+        Assert.Equal(ComplianceTaskStatus.Open,
+            (await db.ComplianceTasks.AsNoTracking().SingleAsync(task => task.Id == unownedTask.Id)).Status);
+        Assert.Single(await db.AuditLogEntries.AsNoTracking()
+            .Where(item => item.TenantId == tenantId && item.EntityType == "ComplianceTask").ToArrayAsync());
+    }
+
+    private sealed class ArchiveAuditTestWriter(EfAuditEventWriter writer, Func<AuditAction, string, bool> failAudit) : IAuditEventWriter
+    {
+        public Task WriteAsync(Guid tenantId, Guid actorUserId, AuditAction action, string entityType, string entityId,
+            string summary, IReadOnlyDictionary<string, string>? metadata = null, CancellationToken cancellationToken = default)
+        {
+            if (failAudit(action, entityType))
+            {
+                throw new AuditWriteException("Synthetic deliverable archive audit failure.");
+            }
+
+            return writer.WriteAsync(tenantId, actorUserId, action, entityType, entityId, summary, metadata, cancellationToken);
+        }
+    }
+
+    private WebApplicationFactory<Program> CreateFactory(
+        string databaseName,
+        Action<GccsDbContext>? seed = null,
+        string? postgresConnection = null,
+        Action<IServiceCollection>? configureServices = null) =>
         _factory.WithWebHostBuilder(builder =>
         {
             builder.UseSetting("LocalDependencies:Enabled", "false");
-            builder.UseSetting("ConnectionStrings:GccsDatabase", string.Empty);
+            builder.UseSetting("ConnectionStrings:GccsDatabase", postgresConnection ?? string.Empty);
             builder.ConfigureServices(services =>
             {
                 services.AddAcknowledgedNoticeFixture();
-                services.AddDbContext<GccsDbContext>(options => options.UseInMemoryDatabase(databaseName));
+                if (postgresConnection is null)
+                    services.AddDbContext<GccsDbContext>(options => options.UseInMemoryDatabase(databaseName));
+                else
+                    services.AddDbContext<GccsDbContext>(options => options.UseGccsPostgres(postgresConnection));
                 services.AddScoped<ContractService>();
                 services.AddScoped<IContractRepository, EfContractRepository>();
+                services.AddScoped<ICalendarRepository, EfCalendarRepository>();
                 services.AddScoped<INoCuiAcknowledgementRepository, EfNoCuiAcknowledgementRepository>();
                 services.AddScoped<IAuditEventWriter, EfAuditEventWriter>();
                 services.AddSingleton<IObjectStorageService, TestObjectStorageService>();
                 services.AddSingleton<IMalwareScanner>(
                     new ConfiguredTestMalwareScanner(MalwareScanResult.Clean("test-scanner", "clean")));
+                configureServices?.Invoke(services);
 
                 using var provider = services.BuildServiceProvider();
                 using var scope = provider.CreateScope();
                 var dbContext = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
-                dbContext.Database.EnsureDeleted();
-                dbContext.Database.EnsureCreated();
+                if (postgresConnection is null)
+                {
+                    dbContext.Database.EnsureDeleted();
+                    dbContext.Database.EnsureCreated();
+                }
+                else
+                {
+                    PostgresTestDatabase.Migrate(dbContext);
+                }
                 seed?.Invoke(dbContext);
                 dbContext.SaveChanges();
             });

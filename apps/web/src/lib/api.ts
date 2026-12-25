@@ -3935,6 +3935,24 @@ export async function createContractDeliverable(
   return postJsonResult<ContractDeliverable>(`/api/contracts/${contractId}/deliverables`, request);
 }
 
+export async function archiveContractDeliverable(
+  contractId: string,
+  deliverableId: string,
+  reason: string
+): Promise<ApiMutationResult<ContractDeliverable>> {
+  return postJsonResult<ContractDeliverable>(
+    `/api/contracts/${contractId}/deliverables/${deliverableId}/archive`, { reason });
+}
+
+export async function archiveDuplicateContractDeliverable(
+  contractId: string,
+  deliverableId: string,
+  retainedDeliverableId: string
+): Promise<ApiMutationResult<ContractDeliverable>> {
+  return postJsonResult<ContractDeliverable>(
+    `/api/contracts/${contractId}/deliverables/${deliverableId}/archive-duplicate`, { retainedDeliverableId });
+}
+
 export async function updateContractDeliverable(
   contractId: string,
   deliverableId: string,

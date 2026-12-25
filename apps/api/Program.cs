@@ -3229,6 +3229,66 @@ api.MapPut("/contracts/{contractId:guid}/deliverables/{deliverableId:guid}", asy
 .RequirePermission(Permission.ManageContracts)
 .WithName("UpdateContractDeliverable");
 
+api.MapPost("/contracts/{contractId:guid}/deliverables/{deliverableId:guid}/archive-duplicate", async (
+    Guid contractId,
+    Guid deliverableId,
+    ArchiveDuplicateDeliverableRequest request,
+    ContractService service,
+    ITenantContext tenantContext,
+    HttpContext httpContext,
+    CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var deliverable = await service.ArchiveDuplicateDeliverableAsync(
+            contractId, deliverableId, request.RetainedDeliverableId, tenantContext.UserId, cancellationToken);
+        return deliverable is null
+            ? ApiProblemDetails.Create(httpContext, "Resource not found", "An active deliverable was not found.",
+                StatusCodes.Status404NotFound, "resource_not_found")
+            : Results.Ok(deliverable);
+    }
+    catch (ContractValidationException exception)
+    {
+        return Results.ValidationProblem(
+            exception.Errors.ToDictionary(error => error.Key, error => error.Value),
+            title: "Contract deliverable invalid",
+            detail: exception.Message,
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+})
+.RequirePermission(Permission.ManageContracts)
+.WithName("ArchiveDuplicateContractDeliverable");
+
+api.MapPost("/contracts/{contractId:guid}/deliverables/{deliverableId:guid}/archive", async (
+    Guid contractId,
+    Guid deliverableId,
+    ArchiveContractDeliverableRequest request,
+    ContractService service,
+    ITenantContext tenantContext,
+    HttpContext httpContext,
+    CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var deliverable = await service.ArchiveDeliverableAsync(
+            contractId, deliverableId, request, tenantContext.UserId, cancellationToken);
+        return deliverable is null
+            ? ApiProblemDetails.Create(httpContext, "Resource not found", "An active deliverable was not found.",
+                StatusCodes.Status404NotFound, "resource_not_found")
+            : Results.Ok(deliverable);
+    }
+    catch (ContractValidationException exception)
+    {
+        return Results.ValidationProblem(
+            exception.Errors.ToDictionary(error => error.Key, error => error.Value),
+            title: "Contract deliverable invalid",
+            detail: exception.Message,
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+})
+.RequirePermission(Permission.ManageContracts)
+.WithName("ArchiveContractDeliverable");
+
 api.MapGet("/contracts/{contractId:guid}/clauses", async (
     Guid contractId,
     ContractService service,

@@ -96,6 +96,67 @@ public sealed class CalendarViewTests : IClassFixture<WebApplicationFactory<Prog
         Assert.All(events, item => Assert.NotEqual("Other tenant task", item.Title));
     }
 
+    [Fact]
+    public async Task Calendar_shows_one_delivery_event_when_its_reminder_is_also_visible()
+    {
+        var tenantId = Guid.NewGuid();
+        var contractId = Guid.NewGuid();
+        var due = new DateOnly(2026, 8, 31);
+        var title = "Monthly service status report - synthetic";
+        var reminder = CreateTask(tenantId, title, ComplianceTaskType.CalendarReminder, RiskLevel.Medium,
+            "Contracts", due, contractId);
+        var archived = new ContractDeliverableEntity
+        {
+            Id = Guid.NewGuid(), ContractId = contractId, Name = "Archived reminder", DueAt = due,
+            OwnerFunction = reminder.OwnerFunction, Description = reminder.Description, ArchivedAt = DateTimeOffset.UtcNow
+        };
+        var archivedReminder = CreateTask(tenantId, archived.Name, ComplianceTaskType.CalendarReminder, RiskLevel.Medium,
+            reminder.OwnerFunction, due, contractId);
+        archivedReminder.Status = ComplianceTaskStatus.Canceled;
+        archived.CalendarReminderTaskId = archivedReminder.Id;
+        var separateTask = CreateTask(tenantId, title, ComplianceTaskType.ObligationAction, RiskLevel.Medium,
+            reminder.OwnerFunction, due, contractId);
+        var unmatchedReminder = CreateTask(tenantId, title, ComplianceTaskType.CalendarReminder, RiskLevel.Medium,
+            reminder.OwnerFunction, due, contractId);
+
+        await using var factory = CreateFactory("calendar-deliverable-reminder", db =>
+        {
+            SeedCalendarScenario(db, tenantId, contractId);
+            db.ComplianceTasks.AddRange(reminder, archivedReminder, separateTask, unmatchedReminder);
+            db.Set<ContractDeliverableEntity>().AddRange(archived, new ContractDeliverableEntity
+            {
+                Id = Guid.NewGuid(), ContractId = contractId, Name = title, DueAt = due,
+                OwnerFunction = reminder.OwnerFunction, Description = reminder.Description, Status = DeliverableStatus.NotStarted,
+                CalendarReminderTaskId = reminder.Id
+            });
+        });
+        using var client = factory.CreateClient();
+
+        foreach (var query in new[] { "module=Contract", $"module=Contract&contractId={contractId}" })
+        {
+            var events = await ListAsync(client, tenantId, query);
+            var delivery = Assert.Single(events, item => item.Category == "deliverable" && item.Title == title);
+            Assert.Equal(due, delivery.Date);
+            Assert.Equal("NotStarted", delivery.Status);
+            Assert.DoesNotContain(events, item => item.Id == $"task:{reminder.Id}");
+            Assert.Contains(events, item => item.Id == $"task:{unmatchedReminder.Id}");
+            Assert.Contains(events, item => item.Id == $"task:{archivedReminder.Id}" && item.Status == "canceled");
+            Assert.DoesNotContain(events, item => item.Id == $"deliverable:{archived.Id}");
+        }
+
+        var open = await ListAsync(client, tenantId, $"module=Contract&contractId={contractId}&status=open");
+        Assert.Contains(open, item => item.Id == $"task:{reminder.Id}");
+        Assert.DoesNotContain(open, item => item.Id == $"task:{archivedReminder.Id}");
+        Assert.Contains(await ListAsync(client, tenantId), item => item.Id == $"task:{separateTask.Id}");
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        var saved = await db.ComplianceTasks.AsNoTracking().SingleAsync(task => task.Id == reminder.Id);
+        Assert.Equal(ComplianceTaskStatus.Open, saved.Status);
+        Assert.Equal(due, saved.DueAt);
+        Assert.Null(saved.UpdatedAt);
+    }
+
     private async Task<CalendarEventDto[]> ListAsync(HttpClient client, Guid tenantId, string query = "")
     {
         var separator = string.IsNullOrWhiteSpace(query) ? "" : $"&{query}";

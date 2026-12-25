@@ -30,31 +30,18 @@ public sealed class EfCalendarRepository(
                 task.DueAt.Value >= query.From &&
                 task.DueAt.Value <= to)
             .ToArrayAsync(cancellationToken);
-        events.AddRange(tasks.Select(task => new CalendarEventDto(
-            $"task:{task.Id}",
-            task.Title,
-            task.DueAt!.Value,
-            "task",
-            ToStatus(task.Status),
-            task.RiskLevel,
-            task.OwnerFunction,
-            ToModule(task),
-            ReadLink(task).Type,
-            ReadLink(task).Id,
-            task.ContractId,
-            IsOverdue(task.DueAt, task.Status, today))));
-
         var deliverables = await dbContext.Set<ContractDeliverableEntity>()
             .AsNoTracking()
             .Include(deliverable => deliverable.Contract)
             .Where(deliverable =>
                 deliverable.Contract != null &&
                 deliverable.Contract.TenantId == tenantContext.TenantId &&
+                deliverable.ArchivedAt == null &&
                 deliverable.DueAt.HasValue &&
                 deliverable.DueAt.Value >= query.From &&
                 deliverable.DueAt.Value <= to)
             .ToArrayAsync(cancellationToken);
-        events.AddRange(deliverables.Select(deliverable => new CalendarEventDto(
+        var deliverableEvents = deliverables.Select(deliverable => new CalendarEventDto(
             $"deliverable:{deliverable.Id}",
             deliverable.Name,
             deliverable.DueAt!.Value,
@@ -68,7 +55,32 @@ public sealed class EfCalendarRepository(
             deliverable.ContractId,
             deliverable.DueAt.HasValue &&
                 deliverable.DueAt.Value < today &&
-                deliverable.Status.ToString() is not "Submitted" and not "Accepted")));
+                deliverable.Status.ToString() is not "Submitted" and not "Accepted")).ToArray();
+
+        // Suppress the reminder only when its owning deliverable is visible in this view.
+        var visibleDeliverableIds = ApplyFilters(deliverableEvents, query).Select(item => item.Id).ToHashSet();
+        var visibleDeliverables = deliverables
+            .Where(item => visibleDeliverableIds.Contains($"deliverable:{item.Id}"))
+            .Select(item => ((Guid?)item.ContractId, item.CalendarReminderTaskId))
+            .ToHashSet();
+        var visibleTasks = tasks.Where(task =>
+            task.Type != ComplianceTaskType.CalendarReminder ||
+            task.ObligationId != null || task.ControlId != null || task.EvidenceItemId != null ||
+            !visibleDeliverables.Contains((task.ContractId, task.Id)));
+        events.AddRange(visibleTasks.Select(task => new CalendarEventDto(
+            $"task:{task.Id}",
+            task.Title,
+            task.DueAt!.Value,
+            "task",
+            ToStatus(task.Status),
+            task.RiskLevel,
+            task.OwnerFunction,
+            ToModule(task),
+            ReadLink(task).Type,
+            ReadLink(task).Id,
+            task.ContractId,
+            IsOverdue(task.DueAt, task.Status, today))));
+        events.AddRange(deliverableEvents);
 
         var deadlines = await dbContext.Set<ContractReportingDeadlineEntity>()
             .AsNoTracking()

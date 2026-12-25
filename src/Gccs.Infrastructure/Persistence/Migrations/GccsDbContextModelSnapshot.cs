@@ -2133,6 +2133,14 @@ namespace Gccs.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<DateTimeOffset?>("ArchivedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("archived_at");
+
+                    b.Property<Guid?>("CalendarReminderTaskId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("calendar_reminder_task_id");
+
                     b.Property<Guid>("ContractId")
                         .HasColumnType("uuid")
                         .HasColumnName("contract_id");
@@ -2163,6 +2171,10 @@ namespace Gccs.Infrastructure.Persistence.Migrations
                         .HasColumnName("status");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CalendarReminderTaskId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_contract_deliverables_calendar_reminder_task_id");
 
                     b.HasIndex("ContractId", "DueAt");
 
@@ -12949,6 +12961,12 @@ namespace Gccs.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("Gccs.Infrastructure.Persistence.Models.ContractDeliverableEntity", b =>
                 {
+                    b.HasOne("Gccs.Infrastructure.Persistence.Models.ComplianceTaskEntity", null)
+                        .WithOne()
+                        .HasForeignKey("Gccs.Infrastructure.Persistence.Models.ContractDeliverableEntity", "CalendarReminderTaskId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_contract_deliverables_calendar_reminder");
+
                     b.HasOne("Gccs.Infrastructure.Persistence.Models.ContractEntity", "Contract")
                         .WithMany("Deliverables")
                         .HasForeignKey("ContractId")
