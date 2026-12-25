@@ -45,6 +45,59 @@ Keep endpoints thin. Do not query databases directly from API handlers.
 Business workflows belong in application services, persistence in
 infrastructure, and framework-independent rules in the domain.
 
+## Implementation Partner Independence
+
+Apply these rules across FeDril, including new integrations and pilot work.
+
+- The contractor owns its tenant, configuration, evidence references, and
+  history. Support self-management and multiple optional partners with the
+  same build. A partner may serve multiple tenants. Never require a partner
+  record, login, directory, or `PartnerId` to run a contractor workflow.
+- Keep tenant identity, operator identity, integration method, and storage
+  platform independent. Never derive behavior, access, or routing from a
+  partner's name, branding, domain, email, or affiliation claim.
+- Keep named pilot details outside reusable code and shipped examples. Do
+  not hardcode customers or partners in logic, schemas, migrations, defaults,
+  routes, flags, roles, UI, telemetry, seeds, or tests. Use neutral roles and
+  synthetic fixtures. Treat organization display names as data only.
+- A service agreement grants no access. Resolve the active tenant from
+  authenticated context and check current membership, resource ownership,
+  permissions, and applicable assignments server-side on each action.
+  Where policy permits delegation, require individual, explicit, revocable,
+  tenant-scoped grants with enforced expiry. Otherwise keep the workflow
+  contractor-operated. Preserve separation of duties.
+- Isolate platform-specific validation in integration adapters. Bind reviewed
+  configuration to tenant and method, validate exact approved destinations,
+  and fail closed on stale or unapproved policy. Never switch methods or
+  targets automatically. A change in destination or data flow requires
+  fresh approval and revalidation.
+
+### External evidence
+
+Keep controlled files, document locations, credentials, and version mappings
+in the contractor's environment. Limit FeDril to approved workflow metadata
+and opaque references. Apply the selected method's boundary when implemented.
+
+- Method 1 (manual lookup) stores no destination and launches no link.
+- Method 2 (approved customer portal) opens one fixed, approved page per
+  tenant. The user enters the reference inside the portal. Never include
+  the reference in the navigation request.
+- Method 3 (customer resolver) requires a contractor-controlled endpoint and
+  explicit approval to include the opaque reference in the fixed URL path.
+  The customer authenticates the user, authorizes access, and resolves the
+  reference inside its environment.
+
+### Partner handover
+
+Changing partners with unchanged policy and infrastructure must require no
+code changes, database migration, rebuild, or redeployment. Document how to
+revoke outgoing access in FeDril and customer systems separately, verify
+denial, and explicitly authorize replacements. Never transfer privileges
+automatically. Reassign or reissue pending work through existing controls.
+Preserve original audit actors, decisions, and immutable reference mappings.
+Have the contractor verify access to retained versions and record who
+verified each handover step.
+
 ## Security and Compliance Invariants
 
 These requirements apply whenever the affected behavior is relevant:
@@ -171,6 +224,17 @@ Trigger only the tests relevant to the changed boundary:
   route behavior.
 - Database inspection and migration tests for persistence-model changes.
 - Real-provider fault injection for changed transactional external side effects.
+- For affected partner or integration workflows, inspect the diff for
+  company-specific dependencies. Test self-management and two synthetic
+  tenants with different operators on the same build. Renaming an organization
+  must leave permissions, evidence ownership, method, and destination unchanged.
+- Where supported, test one operator across tenants. A grant in one tenant
+  confers no rights in another. Revoking one membership must leave the other
+  unchanged. Verify denial where external access is prohibited.
+- Simulate a handover. Verify denial for revoked sessions, expired grants,
+  and replacements without fresh authorization. Verify preserved history and
+  mappings. Separately test rejection of stale policy and unapproved targets.
+  Report local test results separately from customer-side verification.
 
 ### Release
 
