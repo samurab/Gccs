@@ -80,7 +80,7 @@ export function parseCode(data: unknown) {
 export function parsePortal(data: unknown) {
   if (!record(data) || Object.keys(data).length !== 2 || typeof data.url !== "string" ||
     typeof data.expiresAt !== "string" || !(Date.parse(data.expiresAt) > Date.now()) ||
-    !/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,60}[a-z0-9])?\.sharepoint\.us\/sites\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/SitePages\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.aspx$/.test(data.url)) throw new Error();
+    !/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sharepoint\.us\/sites\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/SitePages\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.aspx$/.test(data.url)) throw new Error();
   const url = new URL(data.url);
   if (url.href !== data.url || url.hostname.startsWith("xn--")) throw new Error();
   return { url, expiresAt: Date.parse(data.expiresAt) };

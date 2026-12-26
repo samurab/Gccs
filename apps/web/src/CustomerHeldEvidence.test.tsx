@@ -87,7 +87,12 @@ it("expires a prepared link and never records a review on focus", async () => {
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
-it.each([url + "?q=abc", url + "#a", url + "\n", url.replace("sample", "xn--test"),
+it("accepts the same maximum tenant label as the server", () => {
+  const target = url.replace("sample", "a".repeat(63));
+  expect(parsePortal({ url: target, expiresAt: new Date(Date.now() + 5000).toISOString() }).url.href).toBe(target);
+});
+
+it.each([url.replace("sample", "a".repeat(64)), url + "?q=abc", url + "#a", url + "\n", url.replace("sample", "xn--test"),
   url.replace("sample", "bad:pw@sample"), url.replace("index", "%69ndex"), url.replace(".us/", ".us:443/"),
   url.replace(".us/", ".us.other/"), url.replace("/sites/", "/sites/../sites/")])("rejects malformed portal %s", target => {
   expect(() => parsePortal({ url: target, expiresAt: new Date(Date.now() + 5000).toISOString() })).toThrow();
