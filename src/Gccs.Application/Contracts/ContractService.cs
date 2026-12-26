@@ -47,8 +47,8 @@ public sealed partial class ContractService(
         Guid actorUserId,
         CancellationToken cancellationToken = default)
     {
+        Validate(request);
         var normalized = Normalize(request);
-        Validate(normalized);
         await EnsureContractModeAllowedAsync(normalized, actorUserId, null, cancellationToken);
         var created = await repository.CreateCurrentTenantAsync(normalized, actorUserId, cancellationToken);
         await WriteAuditAsync(created, actorUserId, AuditAction.Created, cancellationToken);
@@ -66,8 +66,8 @@ public sealed partial class ContractService(
             return null;
         }
 
+        Validate(request);
         var normalized = Normalize(request);
-        Validate(normalized);
         await EnsureContractModeAllowedAsync(normalized, actorUserId, contractId, cancellationToken);
         var updated = await repository.UpdateCurrentTenantAsync(contractId, normalized, actorUserId, cancellationToken);
 
@@ -767,6 +767,7 @@ public sealed partial class ContractService(
         AddIf(errors, string.IsNullOrWhiteSpace(request.AgencyOrPrimeName), "agencyOrPrimeName", "Agency or prime is required.");
         AddIf(errors, request.Kind is ContractKind.Unknown, "kind", "Contract type is required.");
         AddIf(errors, request.Status is not (ContractStatus.Draft or ContractStatus.Active), "status", "Story 8.1 supports Draft and Active contract records.");
+        AddIf(errors, request.Description is null, "description", "Supply a description or an empty string.");
         AddIf(errors, string.IsNullOrWhiteSpace(request.PlaceOfPerformance), "placeOfPerformance", "Place of performance is required.");
         AddIf(errors, request.PeriodOfPerformanceEnd < request.PeriodOfPerformanceStart, "periodOfPerformanceEnd", "Period of performance end must be on or after the start date.");
         AddIf(errors, request.DataHandlingPosture is DataHandlingPosture.Unknown, "dataHandlingPosture", "Data handling posture is required.");

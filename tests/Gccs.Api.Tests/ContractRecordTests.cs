@@ -43,6 +43,29 @@ public sealed class ContractRecordTests : IClassFixture<WebApplicationFactory<Pr
     }
 
     [Fact]
+    public async Task Missing_contract_text_returns_validation_without_creating_a_contract()
+    {
+        var tenantId = Guid.NewGuid();
+        await using var factory = CreateFactory("contract-missing-text", db => SeedTenant(db, tenantId));
+        using var client = factory.CreateClient();
+        var body = JsonSerializer.SerializeToNode(CreateRequestBody("Synthetic", ContractStatus.Draft), JsonOptions)!.AsObject();
+        body.Remove("placeOfPerformance");
+        body.Remove("description");
+        body["title"] = null;
+        using var request = CreateRequest(HttpMethod.Post, "/api/contracts", body, tenantId, Guid.NewGuid(), Permission.ManageContracts);
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var errors = await response.Content.ReadAsStringAsync();
+        Assert.Contains("description", errors);
+        Assert.Contains("placeOfPerformance", errors);
+        Assert.Contains("title", errors);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        Assert.Empty(await db.Contracts.ToArrayAsync());
+        Assert.Empty(await db.AuditLogEntries.Where(entry => entry.EntityType == "Contract").ToArrayAsync());
+    }
+
+    [Fact]
     public async Task TC_8_1_1_Create_draft_and_active_contract_records()
     {
         var tenantId = Guid.Parse("81818181-8181-8181-8181-8181818181a1");
