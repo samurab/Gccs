@@ -1043,7 +1043,7 @@ Tab: `Contracts`.
 
 Execution map:
 - Start location: `Contracts`.
-- Form and control/value anchors: `Test Data`; `Blocked by environment`; `Contracts`; `New contract`; `Create contract record`; `Contract number`; `DEMO-NC-26-0007`; `Title`; `Non-CUI Help Desk Support BPA Call`; `Agency or prime`; `Fictional Prime Systems Inc. for DHS`; `Relationship`; `Subcontractor`; `Type`; `Fixed price`; `Status`; `Active`; `Awarded`
+- Form and control/value anchors: `Contracts`; `New contract`; `Create contract record`; `Contract number`; `DEMO-NC-26-0007`; `Title`; `Agency or prime`; `Role`; `Contract type`; `Status`; `Awarded`; `Start`; `End`; `Contract upload data handling notice`; `Create contract`
 - Synthetic inputs: Use only the literal synthetic values shown in this case and the shared `Test Data` table. Copy every returned record ID from the current tenant; never invent, reuse, or substitute an ID from another tenant.
 - Missing-control rule: If a named tab, form, field, filter, button, result, or API dependency is absent, stop at that step and record the exact visible state. Mark `Failed` for a discoverability defect, or `Blocked by environment` only when this case explicitly identifies the missing dependency.
 - Execution order: Complete the numbered steps in order and capture the result before starting a retry, negative, stale, or cross-tenant check.
@@ -1055,17 +1055,17 @@ Steps:
    - `Contract number`: `DEMO-NC-26-0007`.
    - `Title`: `Non-CUI Help Desk Support BPA Call`.
    - `Agency or prime`: `Fictional Prime Systems Inc. for DHS`.
-   - `Relationship`: `Subcontractor`.
-   - `Type`: `Fixed price`.
+   - `Role`: `Subcontractor`.
+   - `Contract type`: `Fixed price`.
    - `Status`: `Active`.
    - `Awarded`: `2026-06-15`.
-   - `Performance start`: `2026-07-01`.
-   - `Performance end`: `2027-06-30`.
+   - `Start`: `2026-07-01`.
+   - `End`: `2027-06-30`.
    - `Place of performance`: `Virginia, remote support`.
    - `Description`: `Synthetic No-CUI FCI-only contract. No CUI, classified, export-controlled, or ITAR data.`.
    - `FCI/CUI posture`: `FCI only`.
 4. Confirm the end date is on or after the start date before saving.
-5. Click `Create contract` once.
+5. Expand `Contract upload data handling notice` on `Contracts`. If needed, check `I have read and acknowledge this notice.` and click `Acknowledge current notice`. Wait for `Current notice acknowledged for this workflow.` Then click `Create contract` once.
 6. Confirm a success message appears and the new contract is selected.
 7. In the contract summary, confirm the contract number, title, relationship, type, status, period, place of performance, description, and data posture match the values above.
 8. Reload the page, select `DEMO-NC-26-0007` from `Contract records`, and confirm the saved values persist.
@@ -1098,7 +1098,7 @@ Tab: `Contracts`.
 
 Execution map:
 - Start location: `Contracts`.
-- Form and control/value anchors: `Test Data`; `Blocked by environment`; `Contracts`; `DEMO-NC-26-0007`; `Required before contract or evidence work`; `Required user acknowledgement`; `I acknowledge the No-CUI upload limitation`; `Acknowledged`; `Documents`; `Document type`; `Contract`; `Contract document classification`; `FCI`; `demo-nc-contract.txt`; `Upload document`; `accepted`; `clean`; `Start extraction`
+- Form and control/value anchors: `Contracts`; `DEMO-NC-26-0007`; `No-CUI acknowledgement`; `Documents`; `Document type`; `Contract document`; `Contract document classification`; `FCI`; `Upload document`; `Extraction data handling notice`; `Workflow classification`; `Start extraction`
 - Synthetic inputs: Use only the literal synthetic values shown in this case and the shared `Test Data` table. Copy every returned record ID from the current tenant; never invent, reuse, or substitute an ID from another tenant.
 - Missing-control rule: If a named tab, form, field, filter, button, result, or API dependency is absent, stop at that step and record the exact visible state. Mark `Failed` for a discoverability defect, or `Blocked by environment` only when this case explicitly identifies the missing dependency.
 - Execution order: Complete the numbered steps in order and capture the result before starting a retry, negative, stale, or cross-tenant check.
@@ -1106,16 +1106,17 @@ Steps:
 
 1. Stay on `Contracts`.
 2. Select `DEMO-NC-26-0007`.
-3. In `Required before contract or evidence work`, confirm the current No-CUI notice is acknowledged. If it is not, check all four `Required user acknowledgement` statements and click `I acknowledge the No-CUI upload limitation`.
-4. Confirm the acknowledgement status is `Acknowledged` before continuing.
+3. In `Required before contract or evidence work`, check the `No-CUI acknowledgement` status. If `Acknowledged`, the four statements are hidden. Proceed to step 4. Otherwise, check all four `Required user acknowledgement` statements, click `I acknowledge the No-CUI upload limitation`, and confirm `Acknowledged`.
+4. Expand `Contract upload data handling notice`. Confirm `Current notice acknowledged for this workflow.` If needed, acknowledge it as in UAT-03 step 5.
 5. In `Documents`, set `Document type` to `Contract`.
-6. Set `Contract document classification` to `FCI`.
-7. Choose a local text file named `demo-nc-contract.txt` containing the allowed synthetic text from `Test Data`.
-8. Check `I confirm this file does not contain CUI, classified information, export-controlled data, ITAR data, or sensitive government-furnished information`.
+6. In `Contract document`, choose `demo-nc-contract.txt` with the allowed synthetic text from `Test Data`.
+7. Set `Contract document classification` to `FCI` after choosing the file. Choosing a file clears any previous classification.
+8. Check `I confirm this file does not contain CUI, classified information, export-controlled data, ITAR data, or sensitive government-furnished information.`
 9. Click `Upload document`.
-10. Confirm the document appears in the document list with `FCI` classification, `accepted` validation, and `clean` malware status.
-11. Click `Start extraction`.
-12. Confirm the status progresses from `Queued` or `Processing` to `Completed` and that the candidate count is displayed.
+10. Confirm the file appears with the `Fci` badge and `Contract · accepted · clean`.
+11. Expand `Extraction data handling notice`. If needed, check `I have read and acknowledge this notice.` and click `Acknowledge current notice`. Confirm `Current notice acknowledged for this workflow.`
+12. Set `Workflow classification` to `FCI` to match the document, then click `Start extraction`.
+13. Wait for `Results Completed · 3 candidates`. The job may display `Queued` or `Processing` while it runs.
 
 Expected result: The app accepts the synthetic FCI-only text document, stores it privately after malware scanning, and completes tenant-scoped clause extraction.
 
