@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 test.use({ trace: "off", screenshot: "off", video: "off", serviceWorkers: "block" });
@@ -92,6 +93,8 @@ for (const mode of ["ManualLookup", "ApprovedPortal"]) {
     await panel.getByLabel("Custodian").selectOption({ label: "Member A" });
     await expect(add).toBeDisabled();
     await panel.getByLabel("Reviewer").selectOption({ label: "Member B" });
+    await expect(add).toBeDisabled();
+    await panel.getByLabel(/separate reference/).check();
     await add.dblclick({ delay: 100 });
     await expect(panel.getByText("Reference updated.")).toBeVisible();
     await expect(panel.getByRole("heading", { name: /Pending Mapping/ })).toHaveCount(2);
@@ -135,6 +138,15 @@ for (const mode of ["ManualLookup", "ApprovedPortal"]) {
       expect(visits).toBe(1);
       expect(unsafeHeaders).toBe(false);
     }
+    // Simulate retirement by the other operator while this window is in the background.
+    items[1] = { ...items[1], revision: 2, state: "Retired", canReveal: false,
+      canConfirmMapping: false, canPreparePortal: false };
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const retired = panel.getByRole("article").nth(1);
+    await expect(retired).toContainText("Retired");
+    await expect(retired.locator("button,a,input")).toHaveCount(0);
+    await expect(panel.getByRole("article").first()).toContainText("Pending Mapping");
+    expect(creations).toBe(1);
     const leaked = await page.evaluate(markers => markers.some(value =>
       JSON.stringify([localStorage, sessionStorage, history.state, location.href]).includes(value)), [...codes, portal]);
     expect(leaked).toBe(false);
@@ -142,3 +154,29 @@ for (const mode of ["ManualLookup", "ApprovedPortal"]) {
     expect(unexpected).toBe(0);
   });
 }
+
+test("offline synthetic index preserves mappings on empty, partial and conflicting saves", async ({ page }) => {
+  await page.setContent(readFileSync("tests/fixtures/customer-held-index.html", "utf8"));
+  const workspace = page.getByLabel("Workspace");
+  const retained = page.getByLabel(/Reference ID for retained/);
+  const current = page.getByLabel(/Reference ID for current/);
+  const save = page.getByRole("button", { name: "Set synthetic mappings" });
+  const lookup = async (code: string, result: string) => {
+    await page.getByLabel("Reference ID", { exact: true }).fill(code);
+    await page.getByText("Find exact version").click();
+    await expect(page.locator("#result")).toContainText(result);
+  };
+  await workspace.selectOption("beta");
+  await retained.fill(codes[0]);
+  await save.click();
+  await current.fill(codes[1]);
+  await save.dblclick();
+  await expect(page.locator("#saved")).toContainText("No mappings changed");
+  await current.fill(codes[0]);
+  await save.click();
+  await expect(page.locator("#saved")).toContainText("Conflicting mapping");
+  await lookup(codes[0], "Retained version 3.0");
+  await lookup(codes[1], "Current version 4.0");
+  await workspace.selectOption("alpha");
+  await lookup(codes[0], "No unique readable match");
+});

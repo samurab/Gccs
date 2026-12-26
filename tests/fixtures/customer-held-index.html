@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Synthetic evidence index</title>
+<style>
+body { font: 1rem/1.5 system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; }
+fieldset { margin: 1rem 0; padding: 1rem; }
+label { display: block; margin-bottom: .5rem; }
+input[type=text] { width: min(100%, 25rem); padding: .35rem; }
+button { padding: .45rem .75rem; }
+output { display: block; margin-top: .75rem; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Synthetic evidence index</h1>
+<p>Open this file beside FeDril. Enter only synthetic reference IDs. This page keeps entries in memory until it is closed or reloaded.</p>
+<label>Workspace
+<select id="workspace"><option value="alpha">Alpha · Manual lookup</option><option value="beta">Beta · Approved portal</option></select>
+</label>
+<fieldset>
+<legend>Custodian mappings</legend>
+<label>Reference ID for retained version 3.0<br><input id="retained" type="text" autocomplete="off" spellcheck="false"></label>
+<label>Reference ID for current version 4.0<br><input id="current" type="text" autocomplete="off" spellcheck="false"></label>
+<label><input id="unreadable" type="checkbox"> Simulate denied access to retained version 3.0</label>
+<button id="save" type="button">Set synthetic mappings</button>
+<output id="saved" aria-live="polite"></output>
+</fieldset>
+<form id="lookup">
+<fieldset>
+<legend>Reviewer lookup</legend>
+<label>Reference ID<br><input id="reference" type="text" autocomplete="off" spellcheck="false"></label>
+<button type="submit">Find exact version</button>
+<output id="result" aria-live="polite"></output>
+</fieldset>
+</form>
+<script>
+const byId = (id) => document.getElementById(id);
+const index = new Map();
+const fields = ['retained', 'current'];
+function clearLookup() {
+  byId('reference').value = '';
+  byId('result').textContent = '';
+}
+byId('workspace').addEventListener('change', () => {
+  for (const name of fields) byId(name).value = '';
+  byId('unreadable').checked = false;
+  byId('saved').textContent = index.has(byId('workspace').value) ? 'Mappings are set for this workspace.' : '';
+  clearLookup();
+});
+byId('save').addEventListener('click', () => {
+  const rows = fields.map((name, i) => ({
+    code: byId(name).value.trim(),
+    version: i === 0 ? '3.0' : '4.0',
+    readable: i !== 0 || !byId('unreadable').checked
+  })).filter(row => row.code);
+  const workspace = byId('workspace').value;
+  const previous = index.get(workspace) ?? [];
+  clearLookup();
+  if (!rows.length) {
+    byId('saved').textContent = 'Enter a synthetic ID. No mappings changed.';
+    return;
+  }
+  const next = [...previous];
+  for (const row of rows) {
+    const found = next.find(old => old.version === row.version);
+    if ((found && found.code !== row.code) || next.some(old => old.code === row.code && old.version !== row.version)) {
+      byId('saved').textContent = 'Conflicting mapping. No mappings changed.';
+      return;
+    }
+    if (found) next[next.indexOf(found)] = row;
+    else next.push(row);
+  }
+  index.set(workspace, next);
+  byId('saved').textContent = 'Synthetic mappings set. The reviewer can enter a reference below.';
+  for (const name of fields) byId(name).value = '';
+});
+byId('lookup').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const code = byId('reference').value.trim();
+  const rows = index.get(byId('workspace').value) ?? [];
+  const matches = rows.filter(row => row.code === code);
+  if (matches.length !== 1 || !matches[0].readable) {
+    byId('result').textContent = 'No unique readable match. Do not confirm or review this mapping.';
+    return;
+  }
+  const version = matches[0].version;
+  byId('result').textContent = version === '3.0'
+    ? 'Retained version 3.0 · Synthetic inspection log · Three checks complete.'
+    : 'Current version 4.0 · Synthetic inspection log · Four checks complete.';
+});
+</script>
+</body>
+</html>

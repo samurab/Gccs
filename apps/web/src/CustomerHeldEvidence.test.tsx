@@ -159,3 +159,31 @@ it("allows only retirement of a reference after assignment revocation", async ()
   expect(screen.queryByText("Show reference ID")).toBeNull();
   expect(screen.queryByText("Confirm mapping")).toBeNull();
 });
+
+it("refreshes an open reviewer panel on window focus and removes retired actions", async () => {
+  const reviewer = { ...item, state: "MappingConfirmed", canConfirmMapping: false, canReview: true };
+  await show({ ...list, items: [reviewer] });
+  expect(screen.getByText("Record review")).toBeVisible();
+  const retired = { ...item, revision: 2, state: "Retired", canReveal: false, canConfirmMapping: false, canRetire: false };
+  fetchMock.mockResolvedValueOnce(Response.json({ ...list, items: [retired] }));
+  fireEvent.focus(window);
+  await screen.findByText(/Reference 1 · Retired/);
+  expect(screen.queryByText("Record review")).toBeNull();
+  expect(screen.queryByText("Retire")).toBeNull();
+  expect(screen.queryByText("Show reference ID")).toBeNull();
+  fireEvent.click(screen.getByText("Close references"));
+  fireEvent.focus(window);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it("requires deliberate confirmation for another active assignment to the same pair", async () => {
+  await show();
+  fireEvent.change(screen.getByLabelText("Custodian"), { target: { value: custodianMembershipId } });
+  fireEvent.change(screen.getByLabelText("Reviewer"), { target: { value: reviewerMembershipId } });
+  const add = screen.getByText("Add external reference");
+  expect(add).toBeDisabled();
+  fireEvent.click(add);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByLabelText(/separate reference/));
+  expect(add).toBeEnabled();
+});

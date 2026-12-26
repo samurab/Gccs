@@ -69,6 +69,10 @@ The staging workflow appends the script to the generated idempotent SQL before p
 
 ## Local acceptance walkthrough
 
+Use the [standalone synthetic index](../tests/fixtures/customer-held-index.html) only with synthetic data in a separate offline window. Keep that window open. Closing or refreshing it clears all mappings. Empty saves and conflicting assignments leave existing entries unchanged. Saving one version preserves the other. Re-enter the same retained ID to change its simulated access. A reset requires a new synthetic mapping exercise.
+
+An open reference panel checks for changes when its window regains focus. A hidden tab closes the panel. Reload references before acting after another operator makes a change. If a creation result is uncertain, reload and inspect the existing entries before submitting again. When both assignees already share a non-retired reference on this obligation, confirm that another item or version needs a separate reference. This UI prompt cannot establish identity of customer-held files.
+
 Use separate browser contexts for each actor. Use synthetic data only. In the obligation-assignment fixture change the test contract posture from `FciOnly` to `NoFciOrCui` at creation. Do not relabel existing records to obtain access. Before enabling either policy verify that both collections deny access. After local opt-in verify a second unapproved parent per tenant remains unavailable.
 
 1. For **Manual lookup**, open Obligations as Alpha Compliance Manager. Find Synthetic-local-alpha, open View details and choose Load references. Check for an empty summary without a destination. Assign Tenant Alpha ComplianceManager and Tenant Alpha TenantAdmin as custodian and reviewer respectively. Add a reference.

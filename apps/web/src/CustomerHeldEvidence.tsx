@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   type Candidate, type Reference, type ReferenceList, ReferenceDenied,
   parseCode, parseList, parsePortal, requestReference
@@ -8,9 +8,11 @@ import "./customerHeldEvidence.css";
 type Command = "reveal-code" | "prepare-portal" | "confirm-mapping" | "review" | "retire";
 type Disclosure = { id: string; until: number } & ({ code: string } | { url: URL });
 
-function Assignee({ label, candidates }: { label: string; candidates: Candidate[] }) {
+function Assignee({ label, candidates, onSelect }: {
+  label: string; candidates: Candidate[]; onSelect: (value: string) => void;
+}) {
   return <label>{label}
-    <select name={label} required defaultValue="">
+    <select name={label} required defaultValue="" onChange={event => onSelect(event.target.value)}>
       <option value="" disabled>Choose a member</option>
       {candidates.map(person => <option key={person.membershipId} value={person.membershipId}>{person.displayName}</option>)}
     </select>
@@ -21,20 +23,26 @@ function CreateReferenceForm({ list, onCreate }: {
   list: ReferenceList;
   onCreate: (custodian: string, reviewer: string) => void;
 }) {
-  const [ready, setReady] = useState(false);
-  return <form className="reference-actions"
-    onChange={event => setReady(event.currentTarget.matches(":valid"))}
-    onSubmit={event => {
-      event.preventDefault();
-      const form = new FormData(event.currentTarget);
-      const custodian = form.get("Custodian");
-      const reviewer = form.get("Reviewer");
-      if (typeof custodian === "string" && custodian && typeof reviewer === "string" && reviewer) {
-        onCreate(custodian, reviewer);
-      }
-    }}>
-    <Assignee label="Custodian" candidates={list.custodians} />
-    <Assignee label="Reviewer" candidates={list.reviewers} />
+  const [custodian, setCustodian] = useState("");
+  const [reviewer, setReviewer] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const existing = list.items.filter(item => item.state !== "Retired" &&
+    item.custodianMembershipId === custodian && item.reviewerMembershipId === reviewer);
+  const ready = list.custodians.some(person => person.membershipId === custodian) &&
+    list.reviewers.some(person => person.membershipId === reviewer) && (!existing.length || confirmed);
+  return <form className="reference-actions" onSubmit={event => {
+    event.preventDefault();
+    if (ready) onCreate(custodian, reviewer);
+  }}>
+    <Assignee label="Custodian" candidates={list.custodians}
+      onSelect={value => { setCustodian(value); setConfirmed(false); }} />
+    <Assignee label="Reviewer" candidates={list.reviewers}
+      onSelect={value => { setReviewer(value); setConfirmed(false); }} />
+    {existing.length > 0 && <label>
+      <input type="checkbox" required checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+      This pair already has {existing.length} active {existing.length === 1 ? "reference" : "references"}.
+      I need a separate reference for another item or version.
+    </label>}
     <button type="submit" disabled={!ready}>Add external reference</button>
   </form>;
 }
@@ -63,7 +71,6 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
   const path = `/api/contract-obligations/${contractClauseId}/${encodeURIComponent(obligationId)}/external-references`;
   const [list, setList] = useState<ReferenceList>();
   const [message, setMessage] = useState("");
-  const [creationCount, setCreationCount] = useState(0);
   const [busy, setBusy] = useState(false);
   const [disclosure, setDisclosure] = useState<Disclosure>();
   const [retiring, setRetiring] = useState<string>();
@@ -119,7 +126,20 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
     return () => window.clearTimeout(timer);
   }, [disclosure]);
 
-  async function run(item?: Reference, command?: Command, fields?: object) {
+  // A separate reviewer or custodian window may have changed the current revision.
+  const refreshOnFocus = useEffectEvent(() => {
+    if (list && !document.hidden && !request.current) void run({ background: true });
+  });
+
+  useEffect(() => {
+    const refresh = () => refreshOnFocus();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
+
+  async function run({ item, command, fields, background = false }: {
+    item?: Reference; command?: Command; fields?: object; background?: boolean;
+  } = {}) {
     if (request.current) return;
     if (list && Date.parse(list.policyExpiresAt) <= Date.now()) return reset("Policy expired. Reload to check access.");
     const controller = new AbortController();
@@ -157,16 +177,14 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
       const next = parseList(await requestReference(path, signal));
       if (signal.aborted) return;
       setList(next);
-      // Start with pristine controls only after creation and the follow-up read succeed.
-      if (!item && fields) setCreationCount(count => count + 1);
       setMessage(item || fields ? "Reference updated." : "References loaded.");
-      status.current?.focus();
+      if (!background) status.current?.focus();
     } catch (error) {
       if (signal.aborted) return;
       reset(error instanceof ReferenceDenied
         ? "Access unavailable. Check your assignment and No-CUI acknowledgement."
         : "Could not verify the current state. Reload before retrying. If access failed, choose Unable to review when available.");
-      status.current?.focus();
+      if (!background) status.current?.focus();
     } finally {
       window.clearTimeout(timer);
       if (request.current === controller) {
@@ -181,6 +199,8 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
     lastTrigger.current?.focus();
   }
 
+  // Invalidate duplicate acknowledgements when another session changes an assignment.
+  const formKey = list?.items.map(item => item.id + ":" + item.revision).join(",");
   return <section className="obligation-detail-section customer-held" aria-label="Customer-held evidence">
     <h3>Customer-held evidence</h3>
     <p>No-CUI only. Keep documents, locations, version details and findings in the customer workspace.</p>
@@ -191,13 +211,13 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
     </div>
     {list && <fieldset key={list.policyBinding} disabled={busy}>
       <legend>{list.mode === "ManualLookup" ? "Manual lookup" : "Approved customer portal"}</legend>
-      {list.canCreate && <CreateReferenceForm key={creationCount} list={list}
+      {list.canCreate && <CreateReferenceForm key={formKey} list={list}
         onCreate={(custodianMembershipId, reviewerMembershipId) => {
           if (custodianMembershipId === reviewerMembershipId) {
             setMessage("Select different people for custody and review.");
             return;
           }
-          void run(undefined, undefined, { custodianMembershipId, reviewerMembershipId });
+          void run({ fields: { custodianMembershipId, reviewerMembershipId } });
         }} />}
       {!list.items.length && <p>No external references for this obligation.</p>}
       {list.items.map((item, index) => <article key={item.id + ":" + item.revision}>
@@ -210,9 +230,9 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
           ? "Independently open the approved customer workspace and enter the reference ID there."
           : "Enter the reference ID inside the approved portal. Opening it does not record a review."}</p>}
         <div className="reference-actions">
-          {item.canReveal && <button type="button" onClick={() => void run(item, "reveal-code")}>Show reference ID</button>}
+          {item.canReveal && <button type="button" onClick={() => void run({ item, command: "reveal-code" })}>Show reference ID</button>}
           {list.mode === "ApprovedPortal" && item.canPreparePortal &&
-            <button type="button" onClick={() => void run(item, "prepare-portal")}>Open customer portal</button>}
+            <button type="button" onClick={() => void run({ item, command: "prepare-portal" })}>Open customer portal</button>}
           {item.canRetire && <button type="button" onClick={() => {
             setDisclosure(undefined);
             setRetiring(item.id);
@@ -230,17 +250,17 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
         </div>}
         {retiring === item.id && <div className="reference-actions">
           Retirement is permanent. Issue a new reference for a new version.
-          <button type="button" onClick={() => void run(item, "retire")}>Confirm retirement</button>
+          <button type="button" onClick={() => void run({ item, command: "retire" })}>Confirm retirement</button>
           <button type="button" onClick={() => setRetiring(undefined)}>Cancel</button>
         </div>}
         {item.canConfirmMapping && <form className="reference-actions" onSubmit={event => {
           event.preventDefault();
-          void run(item, "confirm-mapping");
+          void run({ item, command: "confirm-mapping" });
         }}>
           <label><input type="checkbox" required /> I confirmed exactly one matching retained version in the customer workspace.</label>
           <button type="submit">Confirm mapping</button>
         </form>}
-        {item.canReview && <ReviewForm onRecord={fields => void run(item, "review", fields)} />}
+        {item.canReview && <ReviewForm onRecord={fields => void run({ item, command: "review", fields })} />}
       </article>)}
     </fieldset>}
   </section>;
