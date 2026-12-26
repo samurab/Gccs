@@ -2,6 +2,7 @@ using Gccs.Application.Common;
 using Gccs.Application.Evidence;
 using Gccs.Application.Security;
 using Gccs.Domain.Common;
+using Gccs.Domain.Companies;
 using Gccs.Domain.Contracts;
 using Gccs.Domain.Identity;
 using Gccs.Domain.Tenancy;
@@ -24,6 +25,7 @@ public sealed class EfExternalReferenceRepository(GccsDbContext db, ICurrentTena
                 x.ContractClause != null && x.ContractClause.RemovedAt == null &&
                 x.ContractClause.Contract != null && x.ContractClause.Contract.TenantId == tenant.TenantId &&
                 x.ContractClause.Contract.Status == ContractStatus.Active &&
+                x.ContractClause.Contract.DataHandlingPosture == DataHandlingPosture.NoFciOrCui &&
                 x.Obligation != null && x.Obligation.ReviewState == ReviewState.Published)
             .Select(x => (Guid?)x.ContractClause!.ContractId)
             .SingleOrDefaultAsync(ct);

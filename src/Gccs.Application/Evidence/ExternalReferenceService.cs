@@ -93,7 +93,7 @@ public sealed class ExternalReferenceService(
                 obligationId, request.CustodianMembershipId, request.ReviewerMembershipId, Guid.NewGuid(), "PendingMapping",
                 null, null, access.Policy.Binding, 1, access.Now, tenant.UserId, access.Now, tenant.UserId, request.RequestId);
             await repository.SaveAsync(row, null, token);
-            await AuditAsync(row, AuditAction.Created, "ExternalReferenceCreated", token);
+            await AuditAsync(row, access.Policy.Revision, AuditAction.Created, "ExternalReferenceCreated", token);
             EnsureFresh(access.Policy, token);
             return true;
         }, ct);
@@ -122,7 +122,7 @@ public sealed class ExternalReferenceService(
             if (action is "reveal-code" or "prepare-portal")
             {
                 var reveal = action == "reveal-code";
-                await AuditAsync(row, AuditAction.Viewed, reveal ? "ReferenceCodeRevealed" : "PortalHandoffPrepared", token);
+                await AuditAsync(row, access.Policy.Revision, AuditAction.Viewed, reveal ? "ReferenceCodeRevealed" : "PortalHandoffPrepared", token);
                 EnsureFresh(access.Policy, token);
                 if (reveal) return new { code = row.Code };
                 var deadline = clock.GetUtcNow().AddSeconds(30);
@@ -138,17 +138,24 @@ public sealed class ExternalReferenceService(
                 Revision = checked(row.Revision + 1), UpdatedAt = access.Now, UpdatedBy = tenant.UserId
             };
             await repository.SaveAsync(updated, row.Revision, token);
-            await AuditAsync(updated, AuditAction.Updated, "ExternalReference" + next.State, token);
+            await AuditAsync(updated, access.Policy.Revision, AuditAction.Updated, "ExternalReference" + next.State, token);
             EnsureFresh(access.Policy, token);
             return null;
         }, ct);
 
-    private Task AuditAsync(ExternalReferenceRecord row, AuditAction action, string eventType, CancellationToken ct) =>
-        audit.WriteAsync(tenant.TenantId, tenant.UserId, action, "ExternalReference", row.Id.ToString(),
-            eventType, new Dictionary<string, string>
-            {
-                ["eventType"] = eventType,
-                ["revision"] = row.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ["state"] = row.State
-            }, ct);
+    private Task AuditAsync(ExternalReferenceRecord row, int policyRevision, AuditAction action,
+        string eventType, CancellationToken ct)
+    {
+        var metadata = new Dictionary<string, string>
+        {
+            ["eventType"] = eventType,
+            ["revision"] = row.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["policyRevision"] = policyRevision.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["state"] = row.State
+        };
+        if (action == AuditAction.Updated && row.State == "Reviewed" && row.DueAt is { } due)
+            metadata["reviewDueAt"] = due.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        return audit.WriteAsync(tenant.TenantId, tenant.UserId, action, "ExternalReference", row.Id.ToString(),
+            eventType, metadata, ct);
+    }
 }

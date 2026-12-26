@@ -2008,7 +2008,7 @@ paths:
       tags: [Evidence]
       operationId: listExternalReferences
       summary: List current reference summaries and permitted actions for this obligation
-      description: Requires ViewContracts, ViewObligations, ViewEvidence, active membership and a current approved parent. Disabled returns 404. All external reference responses are no-store. No query parameters or GET bodies.
+      description: Requires ViewContracts, ViewObligations, ViewEvidence, active membership and a current approved parent on an active NoFciOrCui contract. All external reference operations recheck this scope. Disabled returns 404. All external reference responses are no-store. No query parameters or GET bodies.
       responses:
         "200":
           description: List current reference summaries and permitted actions for this obligation. Cache-Control is no-store.

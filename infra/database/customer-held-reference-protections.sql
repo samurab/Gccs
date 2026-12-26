@@ -26,6 +26,10 @@ BEGIN
             BEFORE UPDATE ON gccs.external_references
             FOR EACH ROW WHEN (OLD.state = 'Retired' OR NEW.revision <> OLD.revision + 1)
             EXECUTE FUNCTION gccs.protect_external_reference_history();
+    END IF;
+
+    -- Rolling back only the second (empty) migration retains the first four triggers.
+    IF to_regprocedure('gccs.invalidate_external_reference_assignments()') IS NULL THEN
         CREATE TRIGGER preserve_external_reference_invalidations
             BEFORE UPDATE OR DELETE OR TRUNCATE ON gccs.external_reference_invalidations
             FOR EACH STATEMENT EXECUTE FUNCTION gccs.protect_external_reference_history();

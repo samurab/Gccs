@@ -4,6 +4,7 @@ using Gccs.Application.Evidence;
 using Gccs.Application.NoCui;
 using Gccs.Application.Security;
 using Gccs.Domain.Common;
+using Gccs.Domain.Companies;
 using Gccs.Domain.Contracts;
 using Gccs.Domain.Identity;
 using Gccs.Domain.Tenancy;
@@ -99,7 +100,8 @@ public sealed class ExternalReferencePostgresTests
         await using var tx = await db.Database.BeginTransactionAsync();
         var tenant = Tenant();
         var other = Tenant();
-        var contract = new ContractEntity { Id = Guid.NewGuid(), TenantId = tenant.Id, Status = ContractStatus.Active };
+        var contract = new ContractEntity { Id = Guid.NewGuid(), TenantId = tenant.Id,
+            DataHandlingPosture = DataHandlingPosture.NoFciOrCui, Status = ContractStatus.Active };
         var sibling = new ContractEntity { Id = Guid.NewGuid(), TenantId = tenant.Id,
             ContractNumber = "another", Status = ContractStatus.Active };
         var clause = new ContractClauseEntity { Id = Guid.NewGuid(), ContractId = contract.Id };

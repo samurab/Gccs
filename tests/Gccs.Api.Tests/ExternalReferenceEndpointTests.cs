@@ -11,6 +11,7 @@ using Gccs.Application.Security;
 using Gccs.Application.Tenancy;
 using Gccs.Domain.Audit;
 using Gccs.Domain.Common;
+using Gccs.Domain.Companies;
 using Gccs.Domain.Contracts;
 using Gccs.Domain.Identity;
 using Gccs.Domain.Tenancy;
@@ -112,6 +113,10 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
         var events = await db.AuditLogEntries.Where(e => e.TenantId == tenant).ToListAsync();
+        var reviewed = Assert.Single(events, e => e.Summary == "ExternalReferenceReviewed");
+        using var details = JsonDocument.Parse(reviewed.MetadataJson);
+        Assert.Equal("1", details.RootElement.GetProperty("policyRevision").GetString());
+        Assert.Equal(today.AddDays(7).ToString("O"), details.RootElement.GetProperty("reviewDueAt").GetString());
         Assert.Equal(3, events.Count(e => e.Summary == "ReferenceCodeRevealed"));
         Assert.Equal(portal ? 2 : 0, events.Count(e => e.Summary == "PortalHandoffPrepared"));
         Assert.DoesNotContain(events, e => e.Summary.Contains("DocumentViewed"));
@@ -203,6 +208,16 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
             parent.Contract!.Status = ContractStatus.Archived;
         });
         foreach (var (path, body) in AllRequests(id)) await Send(client, custodian, path, body, 404);
+        foreach (var posture in Enum.GetValues<DataHandlingPosture>().Where(p => p != DataHandlingPosture.NoFciOrCui))
+        {
+            await Update(factory, db =>
+            {
+                var contract = db.Set<ContractClauseEntity>().Include(c => c.Contract).Single(c => c.Id == clause).Contract!;
+                contract.Status = ContractStatus.Active;
+                contract.DataHandlingPosture = posture;
+            });
+            foreach (var (path, body) in AllRequests(id)) await Send(client, custodian, path, body, 404);
+        }
         await AssertUnchanged(factory);
     }
 
@@ -608,7 +623,8 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
         {
             var contract = Guid.NewGuid();
             db.Contracts.Add(new ContractEntity { Id = contract, TenantId = id == otherClause ? other : tenant, ContractNumber = $"S-{id:N}",
-                Title = "Synthetic contract", Status = ContractStatus.Active, CreatedAt = now });
+                Title = "Synthetic contract", DataHandlingPosture = DataHandlingPosture.NoFciOrCui,
+                Status = ContractStatus.Active, CreatedAt = now });
             db.Set<ContractClauseEntity>().Add(new ContractClauseEntity { Id = id, ContractId = contract,
                 ClauseLibraryId = "synthetic", ReviewState = ReviewState.Published, CreatedAt = now });
             db.Set<ContractClauseObligationEntity>().Add(new ContractClauseObligationEntity { ContractClauseId = id, ObligationId = obligation });
