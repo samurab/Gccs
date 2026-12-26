@@ -292,6 +292,55 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
     }
 
     [Fact]
+    public async Task Route_and_header_misuse_cannot_copy_lookup_codes_to_logs_errors_or_audit()
+    {
+        await using var factory = Factory();
+        using var client = factory.CreateClient();
+        await Send(client, custodian, Collection, Create, 204);
+        var id = Assert.Single((await List(client, custodian)).Items).Id;
+        var reveal = await Send(client, custodian, Route(id, "reveal-code"), Command(), 200);
+        var marker = reveal.GetProperty("code").GetGuid();
+        await Update(factory, db => db.TenantMemberships.Single(m => m.Id == replacementId).RoleName = RoleCatalog.Auditor);
+
+        async Task<string> Check(Guid actor, string path, object? body, int status)
+        {
+            using var request = Request(actor, path, body);
+            request.Headers.Add("X-Correlation-ID", marker.ToString());
+            request.Headers.Add("traceparent", $"00-{marker:N}-123456789abcdef0-01");
+            request.Headers.Add("User-Agent", $"synthetic/{marker}");
+            request.Headers.Add("X-Forwarded-For", marker.ToString());
+            using var response = await client.SendAsync(request);
+            Assert.Equal(status, (int)response.StatusCode);
+            var text = await response.Content.ReadAsStringAsync();
+            AssertNoDisclosure(text + response.Headers, marker.ToString());
+            AssertNoDisclosure(text + response.Headers, marker.ToString("N"));
+            var correlation = Assert.Single(response.Headers.GetValues("X-Correlation-ID"));
+            Assert.True(Guid.TryParseExact(correlation, "N", out var generated) && generated != marker);
+            if (status >= 400)
+            {
+                var problem = JsonSerializer.Deserialize<JsonElement>(text);
+                Assert.Equal(correlation, problem.GetProperty("correlationId").GetString());
+                Assert.Equal(correlation, problem.GetProperty("traceId").GetString());
+            }
+            return correlation;
+        }
+
+        await Check(custodian, Collection.Replace(obligation, marker.ToString()), null, 404);
+        await Check(custodian, Route(marker, "reveal-code"), Command(), 404);
+        var denial = await Check(replacement, Route(marker, "retire"), Command(), 403);
+        var success = await Check(custodian, Route(id, "confirm-mapping"), Command(), 204);
+        Assert.NotEqual(denial, success);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        var audits = await db.AuditLogEntries.Where(e => e.TenantId == tenant).ToListAsync();
+        AssertNoDisclosure(JsonSerializer.Serialize(audits), marker.ToString());
+        Assert.Contains(audits, e => e.Action == AuditAction.Rejected && e.CorrelationId == denial);
+        Assert.Contains(audits, e => e.Action == AuditAction.Updated && e.CorrelationId == success);
+        AssertNoDisclosure(string.Join('\n', logs.Entries), marker.ToString());
+        Assert.Contains(logs.Entries, entry => entry.Contains(denial) && entry.Contains("external-references"));
+    }
+
+    [Fact]
     public async Task Rejects_untrusted_fields_duplicates_and_invalid_bodies_without_echoing_them()
     {
         await using var factory = Factory();
@@ -356,6 +405,41 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
         Assert.Equal(reviewerId, old.ReviewerMembershipId);
         Assert.Equal("Retired", old.State);
         Assert.True(await db.AuditLogEntries.AnyAsync(e => e.EntityId == id.ToString() && e.ActorUserId == reviewer));
+    }
+
+    [PostgresFact]
+    [Trait("Category", "PostgresIntegration")]
+    public async Task Postgres_reactivating_the_same_membership_requires_retirement_and_fresh_assignment()
+    {
+        await using var factory = Factory(postgres: true);
+        using var client = factory.CreateClient();
+        await Send(client, custodian, Collection, Create, 204);
+        var id = Assert.Single((await List(client, custodian)).Items).Id;
+        await Send(client, custodian, Route(id, "confirm-mapping"), Command(), 204);
+        Assert.True(Assert.Single((await List(client, reviewer)).Items).CanReview);
+        await Update(factory, db => db.TenantMemberships.Single(m => m.Id == reviewerId).Status = MembershipStatus.Suspended);
+        await Send(client, reviewer, Route(id, "reveal-code"), Command(2), 403);
+        await Update(factory, db => db.TenantMemberships.Single(m => m.Id == reviewerId).Status = MembershipStatus.Active);
+
+        foreach (var actor in new[] { reviewer, custodian })
+        {
+            var stale = Assert.Single((await List(client, actor)).Items);
+            Assert.Equal("ReissueRequired", stale.State);
+            Assert.Null(stale.ReviewDueAt);
+            Assert.False(stale.CanReveal || stale.CanPreparePortal || stale.CanConfirmMapping || stale.CanReview);
+            Assert.True(stale.CanRetire);
+            foreach (var action in new[] { "reveal-code", "prepare-portal", "confirm-mapping" })
+                await Send(client, actor, Route(id, action), Command(2), 403);
+            await Send(client, actor, Route(id, "review"), new ExternalReferenceCommand(2, Binding, "UnableToReview"), 403);
+        }
+        await Send(client, reviewer, Route(id, "retire"), Command(2), 204);
+        await Send(client, custodian, Collection, Create, 204);
+        var rows = (await List(client, custodian)).Items;
+        Assert.Equal("Retired", rows.Single(x => x.Id == id).State);
+        Assert.True(rows.Single(x => x.Id != id).CanConfirmMapping);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        Assert.Equal(4, await db.AuditLogEntries.CountAsync(e => e.TenantId == tenant));
     }
 
     [PostgresFact]
