@@ -24,6 +24,7 @@ for (const mode of ["ManualLookup", "ApprovedPortal"]) {
       reviewDueAt: null, canReveal: true, canConfirmMapping: true, canPreparePortal: mode === "ApprovedPortal",
       canReview: false, canRetire: false
     }));
+    let creations = 0;
     let prepared = 0;
     let visits = 0;
     let unexpected = 0;
@@ -60,10 +61,18 @@ for (const mode of ["ManualLookup", "ApprovedPortal"]) {
       if (path === "/api/development/testing-context") return route.fulfill({ json: { tenants: [], roles: [], personas: [] } });
       if (path === "/api/contract-obligations") return route.fulfill({ json: [obligation] });
       if (path.endsWith("/local")) return route.fulfill({ json: obligation });
-      if (path.endsWith("/external-references")) return route.fulfill({ json: {
-        mode, items, policyBinding: "A".repeat(64), policyExpiresAt: new Date(Date.now() + 3600000).toISOString(),
-        canCreate: false, custodians: [], reviewers: []
-      } });
+      if (path.endsWith("/external-references")) {
+        if (request.method() === "POST") {
+          creations++;
+          return route.fulfill({ status: 204 });
+        }
+        return route.fulfill({ json: {
+          mode, items: items.slice(0, 1 + creations), policyBinding: "A".repeat(64),
+          policyExpiresAt: new Date(Date.now() + 3600000).toISOString(), canCreate: true,
+          custodians: [{ membershipId: items[0].custodianMembershipId, displayName: "Member A" }],
+          reviewers: [{ membershipId: items[0].reviewerMembershipId, displayName: "Member B" }]
+        } });
+      }
       if (path.endsWith("/reveal-code")) return route.fulfill({ json: { code: codes[items.findIndex(item => path.includes(item.id))] } });
       if (path.endsWith("/prepare-portal")) {
         prepared++;
@@ -78,6 +87,19 @@ for (const mode of ["ManualLookup", "ApprovedPortal"]) {
     await page.getByRole("button", { name: "View details" }).click({ timeout: 5000 });
     await page.getByText("Load references").click();
     const panel = page.getByRole("region", { name: "Customer-held evidence" });
+    const add = panel.getByRole("button", { name: "Add external reference" });
+    await expect(add).toBeDisabled();
+    await panel.getByLabel("Custodian").selectOption({ label: "Member A" });
+    await expect(add).toBeDisabled();
+    await panel.getByLabel("Reviewer").selectOption({ label: "Member B" });
+    await add.dblclick({ delay: 100 });
+    await expect(panel.getByText("Reference updated.")).toBeVisible();
+    await expect(panel.getByRole("heading", { name: /Pending Mapping/ })).toHaveCount(2);
+    await expect(panel.getByLabel("Custodian")).toHaveValue("");
+    await expect(panel.getByLabel("Reviewer")).toHaveValue("");
+    await expect(add).toBeDisabled();
+    await expect(panel.locator("select:user-invalid")).toHaveCount(0);
+    expect(creations).toBe(1);
     const triggers = panel.getByText("Show reference ID");
     await triggers.first().focus();
     await page.keyboard.press("Enter");

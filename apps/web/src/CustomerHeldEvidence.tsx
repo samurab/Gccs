@@ -17,6 +17,28 @@ function Assignee({ label, candidates }: { label: string; candidates: Candidate[
   </label>;
 }
 
+function CreateReferenceForm({ list, onCreate }: {
+  list: ReferenceList;
+  onCreate: (custodian: string, reviewer: string) => void;
+}) {
+  const [ready, setReady] = useState(false);
+  return <form className="reference-actions"
+    onChange={event => setReady(event.currentTarget.matches(":valid"))}
+    onSubmit={event => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      const custodian = form.get("Custodian");
+      const reviewer = form.get("Reviewer");
+      if (typeof custodian === "string" && custodian && typeof reviewer === "string" && reviewer) {
+        onCreate(custodian, reviewer);
+      }
+    }}>
+    <Assignee label="Custodian" candidates={list.custodians} />
+    <Assignee label="Reviewer" candidates={list.reviewers} />
+    <button type="submit" disabled={!ready}>Add external reference</button>
+  </form>;
+}
+
 function ReviewForm({ onRecord }: { onRecord: (body: object) => void }) {
   const [outcome, setOutcome] = useState("");
   return <form className="reference-actions" onSubmit={event => {
@@ -41,6 +63,7 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
   const path = `/api/contract-obligations/${contractClauseId}/${encodeURIComponent(obligationId)}/external-references`;
   const [list, setList] = useState<ReferenceList>();
   const [message, setMessage] = useState("");
+  const [creationCount, setCreationCount] = useState(0);
   const [busy, setBusy] = useState(false);
   const [disclosure, setDisclosure] = useState<Disclosure>();
   const [retiring, setRetiring] = useState<string>();
@@ -134,6 +157,8 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
       const next = parseList(await requestReference(path, signal));
       if (signal.aborted) return;
       setList(next);
+      // Start with pristine controls only after creation and the follow-up read succeed.
+      if (!item && fields) setCreationCount(count => count + 1);
       setMessage(item || fields ? "Reference updated." : "References loaded.");
       status.current?.focus();
     } catch (error) {
@@ -166,22 +191,14 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
     </div>
     {list && <fieldset key={list.policyBinding} disabled={busy}>
       <legend>{list.mode === "ManualLookup" ? "Manual lookup" : "Approved customer portal"}</legend>
-      {list.canCreate && <form className="reference-actions" onSubmit={event => {
-        event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        const custodianMembershipId = form.get("Custodian");
-        const reviewerMembershipId = form.get("Reviewer");
-        if (custodianMembershipId === reviewerMembershipId) {
-          setMessage("Select different people for custody and review.");
-          return;
-        }
-        event.currentTarget.reset();
-        void run(undefined, undefined, { custodianMembershipId, reviewerMembershipId });
-      }}>
-        <Assignee label="Custodian" candidates={list.custodians} />
-        <Assignee label="Reviewer" candidates={list.reviewers} />
-        <button type="submit">Add external reference</button>
-      </form>}
+      {list.canCreate && <CreateReferenceForm key={creationCount} list={list}
+        onCreate={(custodianMembershipId, reviewerMembershipId) => {
+          if (custodianMembershipId === reviewerMembershipId) {
+            setMessage("Select different people for custody and review.");
+            return;
+          }
+          void run(undefined, undefined, { custodianMembershipId, reviewerMembershipId });
+        }} />}
       {!list.items.length && <p>No external references for this obligation.</p>}
       {list.items.map((item, index) => <article key={item.id + ":" + item.revision}>
         <h4>Reference {index + 1} · {item.state.replace(/([a-z])([A-Z])/g, "$1 $2")}</h4>
