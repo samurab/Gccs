@@ -34,6 +34,15 @@ public sealed class ExternalReferencePolicyReader(GccsDbContext database, TimePr
 
     public async Task<ExternalReferencePolicy?> CurrentAsync(Guid tenantId, Guid contractClauseId, string obligationId, CancellationToken ct)
     {
+        // EF creates the storage first. No access between schema creation and the
+        // independently checked SQL installation, or if any required trigger is disabled.
+        if (!await database.Database.SqlQuery<bool>($"""
+            SELECT to_regprocedure('gccs.external_reference_protections_ready()') IS NOT NULL AS "Value"
+            """).SingleAsync(ct) ||
+            !await database.Database.SqlQuery<bool>($"""
+            SELECT gccs.external_reference_protections_ready() AS "Value"
+            """).SingleAsync(ct)) return null;
+
         var global = await database.Database.SqlQuery<Snapshot>($"""
             SELECT sequence AS "Sequence", payload AS "Payload" FROM gccs.external_reference_policies
             WHERE tenant_id IS NULL ORDER BY sequence DESC LIMIT 1

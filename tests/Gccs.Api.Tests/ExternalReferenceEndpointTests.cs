@@ -574,7 +574,7 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
         });
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
-        if (postgres) PostgresTestDatabase.Migrate(db);
+        if (postgres) ExternalReferencePostgresTests.InstallAsync(db).GetAwaiter().GetResult();
         Seed(db);
         db.SaveChanges();
         return factory;

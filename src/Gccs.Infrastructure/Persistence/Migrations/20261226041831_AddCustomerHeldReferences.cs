@@ -1,5 +1,6 @@
 ﻿using System;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 
 #nullable disable
 
@@ -151,37 +152,30 @@ namespace Gccs.Infrastructure.Persistence.Migrations
                 columns: new[] { "tenant_id", "reviewer_membership_id" });
 
             // Operator-only snapshots. Keep the raw JSON so duplicate keys fail strict validation.
-            migrationBuilder.Sql("""
-                CREATE TABLE gccs.external_reference_policies (
-                    sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                    tenant_id uuid NULL REFERENCES gccs.tenants(id) ON DELETE RESTRICT,
-                    payload text NOT NULL
-                );
-                CREATE INDEX ix_external_reference_policies_scope
-                    ON gccs.external_reference_policies (tenant_id, sequence DESC);
+            migrationBuilder.CreateTable(
+                name: "external_reference_policies",
+                schema: "gccs",
+                columns: table => new
+                {
+                    sequence = table.Column<long>(type: "bigint", nullable: false)
+                        .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityAlwaysColumn),
+                    tenant_id = table.Column<Guid>(type: "uuid", nullable: true),
+                    payload = table.Column<string>(type: "text", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("external_reference_policies_pkey", x => x.sequence);
+                    table.ForeignKey(name: "external_reference_policies_tenant_id_fkey",
+                        column: x => x.tenant_id, principalSchema: "gccs", principalTable: "tenants",
+                        principalColumn: "id", onDelete: ReferentialAction.Restrict);
+                });
 
-                CREATE FUNCTION gccs.protect_external_reference_history() RETURNS trigger
-                LANGUAGE plpgsql AS $body$
-                BEGIN
-                    RAISE EXCEPTION 'External reference history is immutable';
-                END;
-                $body$;
-                CREATE TRIGGER protect_external_reference_policies
-                    BEFORE UPDATE OR DELETE OR TRUNCATE ON gccs.external_reference_policies
-                    FOR EACH STATEMENT EXECUTE FUNCTION gccs.protect_external_reference_history();
-                CREATE TRIGGER preserve_external_references
-                    BEFORE DELETE OR TRUNCATE ON gccs.external_references
-                    FOR EACH STATEMENT EXECUTE FUNCTION gccs.protect_external_reference_history();
-                CREATE TRIGGER preserve_external_reference_identity
-                    BEFORE UPDATE OF id, tenant_id, contract_id, contract_clause_id, obligation_id, code,
-                        custodian_membership_id, reviewer_membership_id, created_at, created_by, request_id
-                    ON gccs.external_references
-                    FOR EACH ROW EXECUTE FUNCTION gccs.protect_external_reference_history();
-                CREATE TRIGGER preserve_retired_external_reference
-                    BEFORE UPDATE ON gccs.external_references
-                    FOR EACH ROW WHEN (OLD.state = 'Retired' OR NEW.revision <> OLD.revision + 1)
-                    EXECUTE FUNCTION gccs.protect_external_reference_history();
-                """);
+            migrationBuilder.CreateIndex(
+                name: "ix_external_reference_policies_scope",
+                schema: "gccs",
+                table: "external_reference_policies",
+                columns: new[] { "tenant_id", "sequence" },
+                descending: new[] { false, true });
         }
 
         /// <inheritdoc />
@@ -204,7 +198,7 @@ namespace Gccs.Infrastructure.Persistence.Migrations
                 name: "external_references",
                 schema: "gccs");
 
-            migrationBuilder.Sql("DROP FUNCTION gccs.protect_external_reference_history();");
+            migrationBuilder.Sql("DROP FUNCTION IF EXISTS gccs.protect_external_reference_history();");
 
             migrationBuilder.DropUniqueConstraint(
                 name: "AK_tenant_memberships_tenant_id_id",

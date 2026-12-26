@@ -1692,6 +1692,11 @@ public sealed class ProductionReadinessChecklistTests
         Assert.Contains("--draft=false", stagingWorkflow);
         Assert.Contains("Immutable semantic release tags", stagingWorkflow);
         Assert.Contains("release-control.mjs migration-diff", stagingWorkflow);
+        var protectionStep = stagingWorkflow.IndexOf(
+            "cat infra/database/customer-held-reference-protections.sql >> \"$RUNNER_TEMP/gccs-staging-migrations.sql\"", StringComparison.Ordinal);
+        Assert.True(protectionStep > stagingWorkflow.IndexOf("migrations script --idempotent", StringComparison.Ordinal));
+        Assert.True(protectionStep < stagingWorkflow.IndexOf("cp \"$RUNNER_TEMP/gccs-staging-migrations.sql\"", StringComparison.Ordinal));
+        Assert.Contains("gccs-migrations-production/002-ef-core-migrations.sql", productionWorkflow);
         Assert.Contains(".commit.verification.verified", stagingWorkflow);
 
         Assert.Contains("APPROVED_RELEASE_MANIFEST: docs/release/approved-release.json", productionWorkflow);

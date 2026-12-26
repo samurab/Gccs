@@ -27,6 +27,13 @@ public sealed class ExternalReferencePostgresTests
     private static GccsDbContext Database() => new(new DbContextOptionsBuilder<GccsDbContext>()
         .UseGccsPostgres(Environment.GetEnvironmentVariable("GCCS_TEST_POSTGRES_CONNECTION")!).Options);
 
+    internal static async Task InstallAsync(GccsDbContext db)
+    {
+        await PostgresTestDatabase.MigrateAsync(db);
+        var path = Path.Combine(AppContext.BaseDirectory, "customer-held-reference-protections.sql");
+        await db.Database.ExecuteSqlRawAsync(await File.ReadAllTextAsync(path));
+    }
+
     private static TenantEntity Tenant() => new()
     {
         Id = Guid.NewGuid(), Status = TenantStatus.Active, Name = "Synthetic", DataPosture = TenantDataPosture.NoCui
@@ -36,7 +43,7 @@ public sealed class ExternalReferencePostgresTests
     public async Task Policies_are_append_only_and_global_stop_requires_fresh_tenant_approval()
     {
         await using var db = Database();
-        await db.Database.MigrateAsync();
+        await InstallAsync(db);
         await using var tx = await db.Database.BeginTransactionAsync();
         var tenant = Tenant();
         db.Add(tenant);
@@ -60,6 +67,12 @@ public sealed class ExternalReferencePostgresTests
         await Append(tenant.Id, Settings(1));
         var original = Assert.IsType<ExternalReferencePolicy>(await Read());
         Assert.Null(original.PortalUrl);
+        await tx.CreateSavepointAsync("protected");
+        await db.Database.ExecuteSqlRawAsync(
+            "ALTER TABLE gccs.external_references DISABLE TRIGGER preserve_retired_external_reference");
+        Assert.Null(await Read());
+        await tx.RollbackToSavepointAsync("protected");
+        Assert.Equal(original, await Read());
         await Append(null, "Disabled");
         Assert.Null(await Read());
         await Append(null, "Enabled");
@@ -82,7 +95,7 @@ public sealed class ExternalReferencePostgresTests
     public async Task Scope_identity_revision_and_retirement_are_enforced_by_Postgres()
     {
         await using var db = Database();
-        await db.Database.MigrateAsync();
+        await InstallAsync(db);
         await using var tx = await db.Database.BeginTransactionAsync();
         var tenant = Tenant();
         var other = Tenant();
