@@ -266,7 +266,7 @@ public static class ApiSecurityExtensions
                 logger.LogDebug(
                     "JWT bearer request received. AuthenticationPlane={AuthenticationPlane} Path={Path} AuthorizationHeaderPresent={AuthorizationHeaderPresent}",
                     authenticationPlane,
-                    context.HttpContext.Request.Path,
+                    ApiRequestDiagnostics.Path(context.HttpContext),
                     context.Request.Headers.ContainsKey("Authorization"));
                 return Task.CompletedTask;
             },
@@ -279,7 +279,7 @@ public static class ApiSecurityExtensions
                     context.Exception,
                     "JWT bearer authentication failed. AuthenticationPlane={AuthenticationPlane} Path={Path} ExceptionType={ExceptionType} Message={Message}",
                     authenticationPlane,
-                    context.HttpContext.Request.Path,
+                    ApiRequestDiagnostics.Path(context.HttpContext),
                     context.Exception.GetType().Name,
                     context.Exception.Message);
                 return Task.CompletedTask;
@@ -644,7 +644,7 @@ public static class ApiSecurityExtensions
                     "API request failed. StatusCode={StatusCode} Method={Method} Path={Path} CorrelationId={CorrelationId} TraceId={TraceId} UserId={UserId} TenantId={TenantId}",
                     context.Response.StatusCode,
                     context.Request.Method,
-                    context.Request.Path.Value,
+                    ApiRequestDiagnostics.Path(context),
                     correlationId,
                     context.TraceIdentifier,
                     userId,
@@ -656,7 +656,7 @@ public static class ApiSecurityExtensions
                 "API request failed. StatusCode={StatusCode} Method={Method} Path={Path} CorrelationId={CorrelationId} TraceId={TraceId} UserId={UserId} TenantId={TenantId}",
                 context.Response.StatusCode,
                 context.Request.Method,
-                context.Request.Path.Value,
+                ApiRequestDiagnostics.Path(context),
                 correlationId,
                 context.TraceIdentifier,
                 userId,

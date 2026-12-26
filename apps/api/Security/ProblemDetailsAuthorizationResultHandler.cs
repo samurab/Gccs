@@ -62,17 +62,18 @@ public sealed class ProblemDetailsAuthorizationResultHandler : IAuthorizationMid
                 return;
             }
 
+            var path = ApiRequestDiagnostics.Path(context);
             await auditEventWriter.WriteAsync(
                 tenantId,
                 userId,
                 AuditAction.Rejected,
                 "Authorization",
-                context.Request.Path.Value ?? string.Empty,
+                path,
                 "Authorization attempt was denied.",
                 new Dictionary<string, string>
                 {
                     ["method"] = context.Request.Method,
-                    ["path"] = context.Request.Path.Value ?? string.Empty
+                    ["path"] = path
                 },
                 context.RequestAborted);
         }

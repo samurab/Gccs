@@ -14,7 +14,9 @@ public static class ApiCorrelation
             return existingCorrelationId;
         }
 
-        var requestedCorrelationId = httpContext.Request.Headers[HeaderName].FirstOrDefault();
+        var requestedCorrelationId = ApiRequestDiagnostics.IsExternalReference(httpContext)
+            ? null
+            : httpContext.Request.Headers[HeaderName].FirstOrDefault();
         var correlationId = string.IsNullOrWhiteSpace(requestedCorrelationId)
             ? Guid.NewGuid().ToString("N")
             : requestedCorrelationId.Trim();

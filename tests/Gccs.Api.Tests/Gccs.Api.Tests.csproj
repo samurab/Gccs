@@ -19,6 +19,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="../../infra/database/customer-held-reference-protections.sql"
+          Link="customer-held-reference-protections.sql" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\..\apps\api\Gccs.Api.csproj" />
   </ItemGroup>
 

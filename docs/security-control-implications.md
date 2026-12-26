@@ -103,3 +103,11 @@ Before a feature is complete, answer yes to each applicable question:
 - Production support must treat tenant isolation defects, unauthorized access, accidental prohibited uploads, accidental CUI uploads in unapproved tenants, and report/evidence exposure as security events.
 - Release notes must call out the tenant data handling posture and known storage/scanning limitations.
 - Any feature that changes what customer data can be stored, processed, searched, exported, or used by AI requires security and product review before release.
+
+## Customer-held evidence
+
+Implemented, disabled by default. See the [runbook and acceptance matrix](customer-held-evidence.md). Current contractor membership, server permissions, current boundary acknowledgement and stage-specific assignment limit disclosure. An append-only policy sequence prevents restoration of prior review eligibility after a switch. Minimal audit records distinguish deliberate code disclosure and portal preparation from human review. The browser can retain a disclosed destination outside FeDril. Customer-side authentication, version retention and permission enforcement remain outside server observation.
+
+For SOC 2 Type 1 preparation, retain design evidence for logical access (CC6), change control (CC8) and incident response (CC7). Open evidence includes deployed settings, access reviews, upstream log exclusions, customer denial and retention checks, and shutdown rehearsal. These mappings are internal review aids. No operating effectiveness, scope conclusion or assurance opinion is implied.
+
+Reactivation does not restore invalidated reference assignments. PostgreSQL records loss of assignment separately from business history. The server permits retirement and fresh issuance under current authorization. The customer remains responsible for testing whether an old session still has repository access. For this API family, application diagnostics use a generic path and server correlation ID. Verify edge and framework request logging separately because a caller can put sensitive input into a raw URL or header before routing.

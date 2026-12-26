@@ -2749,6 +2749,7 @@ export async function acceptTenantInvitation(
 }
 
 export function selectTenant(tenantId: string) {
+  window.dispatchEvent(new Event("fedril:identity-changing"));
   window.localStorage.setItem(selectedTenantStorageKey, tenantId);
 }
 
@@ -2790,6 +2791,7 @@ export function selectDevelopmentTestingContext(
   userId?: string | null,
   email?: string | null
 ) {
+  window.dispatchEvent(new Event("fedril:identity-changing"));
   window.localStorage.setItem(selectedTenantStorageKey, tenantId);
   window.localStorage.setItem(developmentRoleStorageKey, role);
   if (userId) {
@@ -4854,7 +4856,7 @@ function getDevelopmentHeaders(): HeadersInit | undefined {
     : undefined;
 }
 
-async function getApiHeaders(): Promise<HeadersInit | undefined> {
+export async function getApiHeaders(): Promise<HeadersInit | undefined> {
   const headers = getDevelopmentHeaders();
   if (headers) {
     return headers;

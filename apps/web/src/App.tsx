@@ -1,3 +1,4 @@
+import { CustomerHeldEvidence } from "./CustomerHeldEvidence";
 import {
   Archive,
   AlertTriangle,
@@ -2854,6 +2855,7 @@ export function App() {
             />
           ) : activeRoute === "obligations" ? (
             <ObligationsView
+              workflowContext={workflowContext}
               contracts={contracts}
               canManageObligations={canManageObligations}
               currentRoles={access.roles}
@@ -3943,6 +3945,7 @@ function contractFormToRequest(form: ContractFormState): UpsertContractRequest {
 }
 
 function ObligationsView({
+  workflowContext,
   assignmentCandidates,
   canManageObligations,
   clauseLibrary,
@@ -3960,6 +3963,7 @@ function ObligationsView({
   onStatusUpdate,
   status
 }: {
+  workflowContext: string;
   canManageObligations: boolean;
   clauseLibrary: ReactNode;
   contracts: ContractRecord[];
@@ -4229,6 +4233,7 @@ function ObligationsView({
       )}
 
       <ObligationDetailPanel
+        workflowContext={workflowContext}
         key={`${detail?.id ?? "none"}:${detail?.assignedUserId ?? detail?.assignedRoleName ?? "default"}`}
         canManageObligations={canManageObligations}
         detail={detail}
@@ -4246,6 +4251,7 @@ function ObligationsView({
 }
 
 function ObligationDetailPanel({
+  workflowContext,
   assignmentCandidates,
   canManageObligations,
   detail,
@@ -4255,6 +4261,7 @@ function ObligationDetailPanel({
   onStatusUpdate,
   status
 }: {
+  workflowContext: string;
   canManageObligations: boolean;
   detail: ContractObligationDetail | null;
   panelRef: RefObject<HTMLElement | null>;
@@ -4425,6 +4432,12 @@ function ObligationDetailPanel({
           )}
         </div>
       </div>
+
+      <CustomerHeldEvidence
+        key={JSON.stringify([workflowContext, detail.contractClauseId, detail.obligationId])}
+        contractClauseId={detail.contractClauseId}
+        obligationId={detail.obligationId}
+      />
 
       <form
         key={detail.id}

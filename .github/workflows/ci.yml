@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -34,6 +36,9 @@ jobs:
         run: |
           npm run check:release-control
           npm run test:release-control
+          migration_base_ref="$(jq -r '.rollback.sourceTag' docs/release/approved-release.json)"
+          git rev-parse --verify "${migration_base_ref}^{commit}"
+          node tools/release/release-control.mjs migration-diff "$migration_base_ref" "$(git rev-parse HEAD)"
 
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v6
@@ -293,6 +298,11 @@ jobs:
           --project src/Gccs.Infrastructure/Gccs.Infrastructure.csproj
           --startup-project apps/api/Gccs.Api.csproj
           --context GccsDbContext
+
+      - name: Verify customer-held evidence protections and PostgreSQL transactions
+        run: |
+          dotnet test tests/Gccs.Api.Tests/Gccs.Api.Tests.csproj --no-restore \
+            --filter 'FullyQualifiedName~ExternalReference&Category=PostgresIntegration'
 
       - name: Verify report, SPRS calculation, and audit transaction rollback
         run: >

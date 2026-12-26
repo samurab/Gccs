@@ -151,6 +151,9 @@ public sealed class ContinuousIntegrationBaselineTests
 
         AssertCiStepContains("Backend prerequisites", "Restore backend dependencies", "dotnet restore Gccs.slnx");
         AssertCiStepContains("Backend prerequisites", "Build backend solution", "dotnet build Gccs.slnx --no-restore --configuration Release");
+        AssertCiStepContains("Backend prerequisites", "Validate SemVer release and promotion controls", "release-control.mjs migration-diff");
+        AssertCiStepContains("Real-stack report RBAC", "Verify customer-held evidence protections and PostgreSQL transactions",
+            "FullyQualifiedName~ExternalReference&Category=PostgresIntegration");
         AssertCiStepContains("Backend prerequisites", "Validate EF Core migrations", "migrations has-pending-model-changes");
         AssertCiStepContains("Backend prerequisites", "Validate EF Core migrations", "migrations script --idempotent");
         AssertCiStepContains("Backend regression (shard ${{ matrix.shard }})", "Create deterministic backend test shard", "tools/ci/create-backend-test-shard-filter.sh");

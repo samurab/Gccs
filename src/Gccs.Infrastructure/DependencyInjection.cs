@@ -398,6 +398,9 @@ public static class DependencyInjection
             services.AddScoped<IClassifiedNoteRepository, EfClassifiedNoteRepository>();
             services.AddDbContext<GccsDbContext>(options =>
                 options.UseGccsPostgres(connectionString));
+            services.AddScoped<IExternalReferenceRepository, EfExternalReferenceRepository>();
+            services.AddScoped<IExternalReferencePolicy, ExternalReferencePolicyReader>();
+            services.AddScoped<ExternalReferenceService>();
             services.AddScoped<IExternalPortalAccessRepository, EfExternalPortalAccessRepository>();
             services.AddScoped<IExternalPortalScopeValidator, EfExternalPortalScopeValidator>();
             services.AddScoped<IPortalPackageRepository, EfPortalPackageRepository>();
