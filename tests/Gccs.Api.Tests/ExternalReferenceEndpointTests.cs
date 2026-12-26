@@ -1,0 +1,572 @@
+using System.Collections.Concurrent;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using Gccs.Application.Ai;
+using Gccs.Application.Audit;
+using Gccs.Application.Evidence;
+using Gccs.Application.Identity;
+using Gccs.Application.NoCui;
+using Gccs.Application.Security;
+using Gccs.Application.Tenancy;
+using Gccs.Domain.Audit;
+using Gccs.Domain.Common;
+using Gccs.Domain.Contracts;
+using Gccs.Domain.Identity;
+using Gccs.Domain.Tenancy;
+using Gccs.Infrastructure.Ai;
+using Gccs.Infrastructure.Audit;
+using Gccs.Infrastructure.Evidence;
+using Gccs.Infrastructure.Identity;
+using Gccs.Infrastructure.NoCui;
+using Gccs.Infrastructure.Persistence;
+using Gccs.Infrastructure.Persistence.Models;
+using Gccs.Infrastructure.Reports;
+using Gccs.Infrastructure.Tenancy;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Xunit;
+
+namespace Gccs.Api.Tests;
+
+public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program> app) : IClassFixture<WebApplicationFactory<Program>>
+{
+    private const string Portal = "https://synthetic.sharepoint.us/sites/Review/SitePages/Index.aspx";
+    private static readonly string Binding = new('A', 64);
+    private static readonly string Replacement = new('B', 64);
+    private static readonly string[] Actions = ["reveal-code", "prepare-portal", "confirm-mapping", "review", "retire"];
+    private readonly Guid tenant = Guid.NewGuid(), other = Guid.NewGuid(), clause = Guid.NewGuid(), second = Guid.NewGuid();
+    private readonly Guid custodian = Guid.NewGuid(), reviewer = Guid.NewGuid(), replacement = Guid.NewGuid();
+    private readonly Guid custodianId = Guid.NewGuid(), reviewerId = Guid.NewGuid(), replacementId = Guid.NewGuid();
+    private readonly Guid otherClause = Guid.NewGuid(), otherCustodian = Guid.NewGuid(), otherReviewer = Guid.NewGuid();
+    private readonly string obligation = "synthetic-" + Guid.NewGuid().ToString("N");
+    private readonly TestPolicy policy = new();
+    private readonly AuditFault fault = new();
+    private readonly LogCapture logs = new();
+
+    private string Collection => $"/api/contract-obligations/{clause}/{obligation}/external-references";
+    private static string Route(Guid id, string action) => $"/api/external-references/{id}/{action}";
+    private CreateExternalReference Create => new(Binding, Guid.NewGuid(), custodianId, reviewerId);
+    private static object Command(int revision = 1) => new { revision, policyBinding = Binding };
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_the_assigned_actor_can_disclose_at_each_stage_and_attest(bool portal)
+    {
+        policy.PortalEnabled = portal;
+        await using var factory = Factory();
+        using var client = factory.CreateClient();
+        await Send(client, custodian, Collection, Create, 204);
+        var item = Assert.Single((await List(client, custodian)).Items);
+        Assert.True(item.CanReveal && item.CanConfirmMapping);
+        Assert.Equal(portal, item.CanPreparePortal);
+        Assert.False((await List(client, reviewer)).Items.Single().CanReveal);
+        foreach (var action in new[] { "confirm-mapping", "prepare-portal", "reveal-code" })
+            await Send(client, reviewer, Route(item.Id, action), Command(), 403);
+        var reveal = await Send(client, custodian, Route(item.Id, "reveal-code"), Command(), 200);
+        var code = Assert.Single(reveal.EnumerateObject());
+        Assert.Equal("code", code.Name);
+        Assert.NotEqual(item.Id, code.Value.GetGuid());
+        Assert.Equal(4, code.Value.GetGuid().Version);
+        var prepared = await Send(client, custodian, Route(item.Id, "prepare-portal"), Command(), portal ? 200 : 403);
+        if (portal)
+        {
+            Assert.Equal(2, prepared.EnumerateObject().Count());
+            Assert.Equal(Portal, prepared.GetProperty("url").GetString());
+            Assert.InRange(prepared.GetProperty("expiresAt").GetDateTimeOffset(), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddSeconds(30));
+        }
+        await Send(client, custodian, Route(item.Id, "confirm-mapping"), Command(), 204);
+        await Send(client, custodian, Route(item.Id, "confirm-mapping"), Command(), 409);
+        await Send(client, custodian, Route(item.Id, "reveal-code"), Command(2), 403);
+        await Send(client, replacement, Route(item.Id, "reveal-code"), Command(2), 403);
+        var reviewerCode = await Send(client, reviewer, Route(item.Id, "reveal-code"), Command(2), 200);
+        Assert.True(code.Value.GetGuid() == reviewerCode.GetProperty("code").GetGuid());
+        var review = Route(item.Id, "review");
+        await Send(client, replacement, review, new ExternalReferenceCommand(2, Binding, "UnableToReview"), 403);
+        await Send(client, reviewer, review, new ExternalReferenceCommand(2, Binding, "UnableToReview"), 204);
+        Assert.True((await List(client, reviewer)).Items.Single().CanReview);
+        await Send(client, reviewer, review, new ExternalReferenceCommand(3, Binding, "NeedsAttention"), 204);
+        await Send(client, reviewer, Route(item.Id, "reveal-code"), Command(4), 403);
+        await Send(client, custodian, Route(item.Id, "confirm-mapping"), Command(4), 204);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        await Send(client, reviewer, review, new ExternalReferenceCommand(5, Binding, "Reviewed", today), 400);
+        await Send(client, reviewer, review, new ExternalReferenceCommand(5, Binding, "Reviewed", today.AddDays(7)), 204);
+        var list = await List(client, custodian);
+        Assert.Equal("Reviewed", Assert.Single(list.Items).State);
+        AssertNoDisclosure(JsonSerializer.Serialize(list), code.Value.GetString()!);
+        await Send(client, custodian, Route(item.Id, "retire"), Command(6), 204);
+        await Send(client, reviewer, Route(item.Id, "reveal-code"), Command(7), 403);
+        await Send(client, custodian, Collection, Create, 204);
+        var next = (await List(client, custodian)).Items.Single(i => i.State == "PendingMapping");
+        var nextCode = await Send(client, custodian, Route(next.Id, "reveal-code"), Command(), 200);
+        Assert.True(code.Value.GetGuid() != nextCode.GetProperty("code").GetGuid());
+        if (portal)
+        {
+            var nextPage = await Send(client, custodian, Route(next.Id, "prepare-portal"), Command(), 200);
+            Assert.Equal(Portal, nextPage.GetProperty("url").GetString());
+        }
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        var events = await db.AuditLogEntries.Where(e => e.TenantId == tenant).ToListAsync();
+        Assert.Equal(3, events.Count(e => e.Summary == "ReferenceCodeRevealed"));
+        Assert.Equal(portal ? 2 : 0, events.Count(e => e.Summary == "PortalHandoffPrepared"));
+        Assert.DoesNotContain(events, e => e.Summary.Contains("DocumentViewed"));
+        var audit = JsonSerializer.Serialize(events);
+        AssertNoDisclosure(audit, code.Value.GetString()!);
+        AssertNoDisclosure(string.Join('\n', logs.Entries), code.Value.GetString()!);
+        Assert.Empty(await db.EvidenceItems.Where(x => x.TenantId == tenant).ToArrayAsync());
+        Assert.False(await db.Set<ExtractionJobEntity>().AnyAsync(x => x.TenantId == tenant));
+        Assert.False(await db.Reports.AnyAsync(x => x.TenantId == tenant));
+        Assert.False(await db.ReportExports.AnyAsync(x => x.TenantId == tenant));
+        Assert.False(await db.NotificationDeliveries.AnyAsync(x => x.TenantId == tenant));
+    }
+
+    // Avoid printing a disclosure or the captured logs in a failing assertion.
+    private static void AssertNoDisclosure(string text, string marker) =>
+        Assert.False(text.Contains(marker) || text.Contains(Portal));
+
+    private sealed record ProjectionActor(Guid TenantId, Guid UserId) : ICurrentTenantContext
+    {
+        public string UserEmail => "synthetic@example.invalid";
+    }
+
+    [Fact]
+    public async Task Generic_search_report_snapshots_and_retrieval_never_project_a_disclosed_code_or_destination()
+    {
+        await using var factory = Factory();
+        using var client = factory.CreateClient();
+        await Send(client, custodian, Collection, Create, 204);
+        var id = Assert.Single((await List(client, custodian)).Items).Id;
+        var reveal = await Send(client, custodian, Route(id, "reveal-code"), Command(), 200);
+        await Send(client, custodian, Route(id, "prepare-portal"), Command(), 200);
+        var marker = reveal.GetProperty("code").GetString()!;
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        var actor = new ProjectionActor(tenant, custodian);
+        var contract = await db.Set<ContractClauseEntity>().SingleAsync(c => c.Id == clause);
+        var matrix = await new EfContractObligationMatrixRepository(db, actor).ListCurrentTenantAsync(contract.ContractId);
+        Assert.Single(matrix!);
+        AssertNoDisclosure(JsonSerializer.Serialize(matrix), marker);
+        var metadata = new EfEvidenceMetadataRepository(db, actor);
+        Assert.Empty(await metadata.ListCurrentTenantAsync(new EvidenceMetadataQuery(null)));
+        var reports = new EfReportRepository(db, actor, scope.ServiceProvider.GetRequiredService<TenantDataHandlingModePolicyService>());
+        await reports.GenerateComplianceStatusReportAsync(custodian);
+        var report = await db.Reports.SingleAsync(r => r.TenantId == tenant);
+        AssertNoDisclosure(report.SnapshotJson + report.ExportHtml, marker);
+        var search = new EfAiRetrievalSourceRepository(db, actor);
+        var batch = await search.SearchSourcesAsync(new(tenant, "synthetic", "Evidence", AiRetrievalSourceAccess.All, 32));
+        Assert.NotEmpty(batch.Sources);
+        AssertNoDisclosure(JsonSerializer.Serialize(batch.Sources), marker);
+    }
+
+    [Fact]
+    public async Task Every_route_rechecks_scope_membership_permission_and_policy_without_mutating_on_denial()
+    {
+        await using var factory = Factory();
+        using var client = factory.CreateClient();
+        await Send(client, custodian, Collection, Create, 204);
+        var id = (await List(client, custodian)).Items.Single().Id;
+        var secondCollection = Collection.Replace(clause.ToString(), second.ToString());
+        Assert.Empty((await Send(client, custodian, secondCollection, null, 200)).GetProperty("items").EnumerateArray());
+        await Send(client, custodian, Collection, Create with { ReviewerMembershipId = custodianId }, 400);
+        await Send(client, custodian, Collection, Create with { CustodianMembershipId = Guid.NewGuid() }, 400);
+        await Send(client, custodian, Collection, Create with { PolicyBinding = Replacement }, 409);
+        foreach (var (path, body) in AllRequests(id))
+        {
+            await Send(client, null, path, body, 401);
+            await Send(client, custodian, path, body, 404, other);
+            policy.Enabled = false;
+            await Send(client, custodian, path, body, 404);
+            policy.Enabled = true;
+        }
+
+        await Update(factory, db => db.TenantMemberships.Single(m => m.Id == custodianId).RoleName = RoleCatalog.Advisor);
+        foreach (var (path, body) in AllRequests(id)) await Send(client, custodian, path, body, 403);
+        await Update(factory, db => db.TenantMemberships.Single(m => m.Id == custodianId).Status = MembershipStatus.Suspended);
+        foreach (var (path, body) in AllRequests(id)) await Send(client, custodian, path, body, 403);
+        await Update(factory, db =>
+        {
+            var member = db.TenantMemberships.Single(m => m.Id == custodianId);
+            member.Status = MembershipStatus.Active;
+            member.RoleName = RoleCatalog.Owner;
+            db.Set<ContractClauseEntity>().Single(c => c.Id == clause).RemovedAt = DateTimeOffset.UtcNow;
+        });
+        foreach (var (path, body) in AllRequests(id)) await Send(client, custodian, path, body, 404);
+        await Update(factory, db =>
+        {
+            var parent = db.Set<ContractClauseEntity>().Include(c => c.Contract).Single(c => c.Id == clause);
+            parent.RemovedAt = null;
+            parent.Contract!.Status = ContractStatus.Archived;
+        });
+        foreach (var (path, body) in AllRequests(id)) await Send(client, custodian, path, body, 404);
+        await AssertUnchanged(factory);
+    }
+
+    [Fact]
+    public async Task One_operator_in_two_tenants_has_independent_modes_codes_and_revocation()
+    {
+        await using var factory = Factory();
+        using var client = factory.CreateClient();
+        var otherPath = Collection.Replace(clause.ToString(), otherClause.ToString());
+        var otherCreate = new CreateExternalReference(Replacement, Guid.NewGuid(), otherCustodian, otherReviewer);
+        await Send(client, custodian, Collection, Create, 204);
+        await Send(client, custodian, Collection, Create with { ReviewerMembershipId = otherReviewer }, 400);
+        await Send(client, custodian, otherPath, otherCreate, 204, other);
+        var first = await List(client, custodian);
+        var manual = await Send(client, custodian, otherPath, null, 200, other);
+        Assert.Equal("ApprovedPortal", first.Mode);
+        Assert.Equal("ManualLookup", manual.GetProperty("mode").GetString());
+        var otherId = manual.GetProperty("items")[0].GetProperty("id").GetGuid();
+        var command = new { revision = 1, policyBinding = Replacement };
+        await Send(client, custodian, Route(otherId, "prepare-portal"), command, 403, other);
+        var before = await Send(client, custodian, Route(otherId, "reveal-code"), command, 200, other);
+        var firstId = first.Items.Single().Id;
+        var original = await Send(client, custodian, Route(firstId, "reveal-code"), Command(), 200);
+        Assert.True(before.GetProperty("code").GetGuid() != original.GetProperty("code").GetGuid());
+        await Update(factory, db =>
+        {
+            db.Tenants.Single(t => t.Id == other).Name = "Renamed manual workspace";
+            db.TenantMemberships.Single(m => m.Id == custodianId).Status = MembershipStatus.Suspended;
+        });
+        await Send(client, custodian, Route(firstId, "reveal-code"), Command(), 403);
+        await Send(client, custodian, Route(firstId, "reveal-code"), command, 404, other);
+        var after = await Send(client, custodian, Route(otherId, "reveal-code"), command, 200, other);
+        Assert.True(before.GetProperty("code").GetGuid() == after.GetProperty("code").GetGuid());
+        await Send(client, custodian, Route(otherId, "prepare-portal"), command, 403, other);
+    }
+
+    [Fact]
+    public async Task Current_role_controls_eligibility_even_when_the_caller_claims_owner()
+    {
+        await using var factory = Factory();
+        using var client = factory.CreateClient();
+        await Update(factory, db =>
+        {
+            db.TenantMemberships.Single(m => m.Id == custodianId).RoleName = RoleCatalog.Contributor;
+            db.TenantMemberships.Single(m => m.Id == reviewerId).RoleName = RoleCatalog.ComplianceManager;
+            db.TenantMemberships.Single(m => m.Id == replacementId).RoleName = RoleCatalog.Auditor;
+        });
+        var list = await List(client, custodian);
+        Assert.DoesNotContain(list.Custodians, c => c.MembershipId == replacementId);
+        Assert.Equal(reviewerId, Assert.Single(list.Reviewers).MembershipId);
+        await Send(client, custodian, Collection, Create with { ReviewerMembershipId = replacementId }, 400);
+        await Send(client, custodian, Collection, Create, 204);
+        var id = (await List(client, custodian)).Items.Single().Id;
+        foreach (var (path, body) in AllRequests(id)) await Send(client, replacement, path, body, 403);
+        await Send(client, custodian, Route(id, "confirm-mapping"), Command(), 204);
+        var decision = new ExternalReferenceCommand(2, Binding, "UnableToReview");
+        await Send(client, custodian, Route(id, "review"), decision, 403);
+        await Send(client, reviewer, Route(id, "review"), decision, 204);
+        await Update(factory, db => db.TenantMemberships.Single(m => m.Id == reviewerId).RoleName = RoleCatalog.Contributor);
+        await Send(client, reviewer, Route(id, "reveal-code"), Command(3), 403);
+        await Send(client, reviewer, Route(id, "review"), decision with { Revision = 3 }, 403);
+        Assert.False((await List(client, reviewer)).Items.Single().CanReview);
+    }
+
+    [Fact]
+    public async Task Missing_acknowledgements_and_non_NoCui_tenants_cannot_access_existing_references()
+    {
+        await using var factory = Factory();
+        using var client = factory.CreateClient();
+        await Send(client, custodian, Collection, Create, 204);
+        var id = (await List(client, custodian)).Items.Single().Id;
+        await Update(factory, db => db.NoCuiAcknowledgements.Single(a => a.UserId == custodian && a.TenantId == tenant).NoticeVersion = "old");
+        foreach (var (path, body) in AllRequests(id)) await Send(client, custodian, path, body, 403);
+        await Update(factory, db =>
+        {
+            db.NoCuiAcknowledgements.Single(a => a.UserId == custodian && a.TenantId == tenant).NoticeVersion = NoCuiNotice.CurrentVersion;
+            db.DataHandlingNoticeAcknowledgements.Single(a => a.UserId == custodian && a.TenantId == tenant &&
+                a.WorkflowContext == "EvidenceUpload").NoticeVersion = "old";
+        });
+        foreach (var (path, body) in AllRequests(id)) await Send(client, custodian, path, body, 428);
+        await Update(factory, db =>
+        {
+            db.Tenants.Single(t => t.Id == tenant).DataPosture = TenantDataPosture.DemoSandbox;
+        });
+        foreach (var (path, body) in AllRequests(id)) await Send(client, custodian, path, body, 403);
+        await AssertUnchanged(factory);
+    }
+
+    [Fact]
+    public async Task Rejects_untrusted_fields_duplicates_and_invalid_bodies_without_echoing_them()
+    {
+        await using var factory = Factory();
+        using var client = factory.CreateClient();
+        await Send(client, custodian, Collection, Create, 204);
+        var id = (await List(client, custodian)).Items.Single().Id;
+        foreach (var (path, body) in AllRequests(id))
+        {
+            await Send(client, custodian, path + "?marker=untrusted", body, 400);
+            var json = JsonSerializer.Serialize(body ?? Create, JsonSerializerOptions.Web);
+            await Send(client, custodian, path, json.Insert(1, "\"url\":\"https://untrusted.invalid/\","), 400);
+            await Send(client, custodian, path, json.Insert(1, $"\"policyBinding\":\"{Binding}\","), 400);
+            await Send(client, custodian, path, json.Insert(1, "\"PolicyBinding\":null,"), 400);
+            await Send(client, custodian, path, new StringContent(json, Encoding.UTF8, "text/plain"), 400);
+            await Send(client, custodian, path, json + new string(' ', 2048), 400);
+            await Send(client, custodian, path, "{", 400);
+        }
+        await Send(client, reviewer, Route(id, "review"), new ExternalReferenceCommand(1, Binding, "untrusted"), 400);
+        await Send(client, custodian, Route(id, "retire"), new ExternalReferenceCommand(1, Binding), 400);
+        using var get = Request(custodian, Collection, null);
+        get.Content = JsonContent.Create(new { marker = "untrusted.invalid" });
+        using var response = await client.SendAsync(get);
+        Assert.Equal(400, (int)response.StatusCode);
+        Assert.Contains(logs.Entries, message => message.Contains("API request failed"));
+        AssertNoDisclosure(string.Join('\n', logs.Entries), "untrusted.invalid");
+        await AssertUnchanged(factory);
+    }
+
+    [Fact]
+    public async Task Policy_replacement_requires_new_confirmation_and_review_and_handover_preserves_the_original()
+    {
+        await using var factory = Factory();
+        using var client = factory.CreateClient();
+        await Send(client, custodian, Collection, Create, 204);
+        var id = (await List(client, custodian)).Items.Single().Id;
+        var confirm = Route(id, "confirm-mapping");
+        var due = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(10));
+        await Send(client, custodian, confirm, Command(), 204);
+        await Send(client, reviewer, Route(id, "review"), new ExternalReferenceCommand(2, Binding, "Reviewed", due), 204);
+        policy.PortalEnabled = false;
+        policy.CurrentBinding = Replacement;
+        var stale = Assert.Single((await List(client, custodian)).Items);
+        Assert.Equal("ReconfirmationRequired", stale.State);
+        Assert.Null(stale.ReviewDueAt);
+        Assert.False(stale.CanPreparePortal);
+        await Send(client, custodian, confirm, Command(3), 409);
+        await Send(client, custodian, confirm, new { revision = 3, policyBinding = Replacement }, 204);
+        Assert.True((await List(client, reviewer)).Items.Single().CanReview);
+        await Update(factory, db =>
+        {
+            db.Tenants.Single(t => t.Id == tenant).Name = "Renamed tenant";
+            db.TenantMemberships.Single(m => m.Id == reviewerId).Status = MembershipStatus.Deactivated;
+        });
+        var current = new { revision = 4, policyBinding = Replacement };
+        await Send(client, reviewer, Route(id, "reveal-code"), current, 403);
+        await Send(client, replacement, Route(id, "reveal-code"), current, 403);
+        await Send(client, custodian, Route(id, "retire"), current, 204);
+        await Send(client, custodian, Collection, Create with { PolicyBinding = Replacement, ReviewerMembershipId = replacementId }, 204);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        var old = await db.Set<ExternalReferenceRecord>().SingleAsync(r => r.Id == id);
+        Assert.Equal(reviewerId, old.ReviewerMembershipId);
+        Assert.Equal("Retired", old.State);
+        Assert.True(await db.AuditLogEntries.AnyAsync(e => e.EntityId == id.ToString() && e.ActorUserId == reviewer));
+    }
+
+    [PostgresFact]
+    [Trait("Category", "PostgresIntegration")]
+    public async Task Postgres_rolls_back_failed_audits_withholds_disclosures_and_serializes_concurrent_changes()
+    {
+        await using var factory = Factory(postgres: true);
+        using var client = factory.CreateClient();
+        var create = Create;
+        fault.Enabled = true;
+        await Send(client, custodian, Collection, create, 500);
+        Assert.Empty((await List(client, custodian)).Items);
+        fault.Enabled = false;
+        await Send(client, custodian, Collection, create, 204);
+        await Send(client, custodian, Collection, create, 409);
+        var id = (await List(client, custodian)).Items.Single().Id;
+        fault.Enabled = true;
+        foreach (var action in new[] { "reveal-code", "prepare-portal", "confirm-mapping", "retire" })
+            await Send(client, custodian, Route(id, action), Command(), 500);
+        await AssertUnchanged(factory);
+        fault.Enabled = false;
+        var attempts = await Task.WhenAll(new[] { "confirm-mapping", "retire" }.Select(async action =>
+        {
+            using var request = Request(custodian, Route(id, action), Command());
+            using var response = await client.SendAsync(request);
+            return (int)response.StatusCode;
+        }));
+        Assert.Equal([204, 409], attempts.Order().ToArray());
+        Assert.Equal(2, Assert.Single((await List(client, custodian)).Items).Revision);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        Assert.Equal(2, await db.AuditLogEntries.CountAsync(e => e.TenantId == tenant));
+    }
+
+    private IEnumerable<(string Path, object? Body)> AllRequests(Guid id)
+    {
+        yield return (Collection, null);
+        yield return (Collection, Create);
+        foreach (var action in Actions)
+            yield return (Route(id, action), action == "review" ? new ExternalReferenceCommand(1, Binding, "NeedsAttention") : Command());
+    }
+
+    private async Task AssertUnchanged(WebApplicationFactory<Program> factory)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        var row = await db.Set<ExternalReferenceRecord>().SingleAsync(r => r.TenantId == tenant || r.TenantId == other);
+        Assert.Equal(1, row.Revision);
+        Assert.Equal("PendingMapping", row.State);
+        Assert.Equal(1, await db.AuditLogEntries.CountAsync(e => e.TenantId == tenant || e.TenantId == other));
+        Assert.False(await db.NotificationDeliveries.AnyAsync(e => e.TenantId == tenant || e.TenantId == other));
+    }
+
+    private static async Task Update(WebApplicationFactory<Program> factory, Action<GccsDbContext> change)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        change(db);
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<ExternalReferenceList> List(HttpClient client, Guid actor) =>
+        (await Send(client, actor, Collection, null, 200)).Deserialize<ExternalReferenceList>(JsonSerializerOptions.Web)!;
+
+    private HttpRequestMessage Request(Guid? actor, string path, object? body, Guid? selectedTenant = null)
+    {
+        var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, path);
+        if (actor is not null)
+        {
+            request.Headers.Add("X-Gccs-Dev-Auth", "true");
+            request.Headers.Add("X-Gccs-Dev-Tenant", (selectedTenant ?? tenant).ToString());
+            request.Headers.Add("X-Gccs-Dev-User", actor.ToString());
+        }
+        request.Content = body switch
+        {
+            null => null,
+            HttpContent content => content,
+            string json => new StringContent(json, Encoding.UTF8, "application/json"),
+            _ => JsonContent.Create(body)
+        };
+        return request;
+    }
+
+    private async Task<JsonElement> Send(HttpClient client, Guid? actor, string path, object? body, int expected, Guid? selectedTenant = null)
+    {
+        using var request = Request(actor, path, body, selectedTenant);
+        using var response = await client.SendAsync(request);
+        Assert.Equal(expected, (int)response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var text = await response.Content.ReadAsStringAsync();
+        if (expected == 204)
+        {
+            Assert.Empty(text);
+            return default;
+        }
+        var json = JsonSerializer.Deserialize<JsonElement>(text);
+        if (expected >= 400)
+        {
+            Assert.True(json.TryGetProperty("errorCode", out _));
+            Assert.False(text.Contains("untrusted") || text.Contains(Portal) || json.TryGetProperty("code", out _));
+        }
+        if (path == Collection) Assert.False(text.Contains(Portal) || text.Contains("\"code\"", StringComparison.OrdinalIgnoreCase));
+        return json;
+    }
+
+    private WebApplicationFactory<Program> Factory(bool postgres = false)
+    {
+        policy.ManualTenantId = other;
+        var factory = app.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("LocalDependencies:Enabled", "false");
+            builder.UseSetting("ConnectionStrings:GccsDatabase", string.Empty);
+            builder.UseSetting("Security:MembershipAuthorization:Enforce", "true");
+            builder.ConfigureServices(services =>
+            {
+                services.AddDbContext<GccsDbContext>(options =>
+                {
+                    if (postgres) options.UseGccsPostgres(Environment.GetEnvironmentVariable("GCCS_TEST_POSTGRES_CONNECTION")!);
+                    else options.UseInMemoryDatabase(tenant.ToString());
+                });
+                services.AddScoped<ExternalReferenceService>();
+                services.AddSingleton<ILoggerProvider>(logs);
+                services.AddScoped<IExternalReferenceRepository, EfExternalReferenceRepository>();
+                services.AddSingleton<IExternalReferencePolicy>(policy);
+                services.AddScoped<ITenantMembershipRepository, EfTenantMembershipRepository>();
+                services.AddScoped<ITenantRepository, EfTenantRepository>();
+                services.AddScoped<INoCuiAcknowledgementRepository, EfNoCuiAcknowledgementRepository>();
+                services.AddScoped<IDataHandlingNoticeAcknowledgementRepository, EfDataHandlingNoticeAcknowledgementRepository>();
+                services.AddScoped<EfAuditEventWriter>();
+                services.AddScoped<IAuditEventWriter>(s => new TestWriter(s.GetRequiredService<EfAuditEventWriter>(), fault));
+            });
+        });
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        if (postgres) PostgresTestDatabase.Migrate(db);
+        Seed(db);
+        db.SaveChanges();
+        return factory;
+    }
+
+    private void Seed(GccsDbContext db)
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var id in new[] { tenant, other })
+            db.Tenants.Add(new TenantEntity { Id = id, Name = $"Fixture {id:N}", Status = TenantStatus.Active,
+                DataPosture = TenantDataPosture.NoCui, CreatedAt = now });
+        foreach (var (user, member) in new[] { (custodian, custodianId), (reviewer, reviewerId), (replacement, replacementId) })
+        {
+            db.Users.Add(new UserEntity { Id = user, TenantId = tenant, Status = UserStatus.Active,
+                DisplayName = "Synthetic member", Email = $"{user:N}@example.invalid", CreatedAt = now });
+            db.TenantMemberships.Add(new TenantMembershipEntity { Id = member, TenantId = tenant, UserId = user,
+                Status = MembershipStatus.Active, RoleName = RoleCatalog.Owner, CreatedAt = now });
+            db.NoCuiAcknowledgements.Add(new NoCuiAcknowledgementEntity { Id = Guid.NewGuid(), UserId = user, TenantId = tenant,
+                NoticeCopy = NoCuiNotice.Copy, NoticeVersion = NoCuiNotice.CurrentVersion, AcknowledgedAt = now, CreatedAt = now });
+        }
+        foreach (var (user, member) in new[] { (custodian, otherCustodian), (reviewer, otherReviewer) })
+        {
+            db.TenantMemberships.Add(new TenantMembershipEntity { Id = member, TenantId = other, UserId = user,
+                Status = MembershipStatus.Active, RoleName = RoleCatalog.Owner, CreatedAt = now });
+            db.NoCuiAcknowledgements.Add(new NoCuiAcknowledgementEntity { Id = Guid.NewGuid(), UserId = user, TenantId = other,
+                NoticeCopy = NoCuiNotice.Copy, NoticeVersion = NoCuiNotice.CurrentVersion, AcknowledgedAt = now, CreatedAt = now });
+        }
+        NoticeTestData.Seed(db);
+        db.Obligations.Add(new ObligationEntity { Id = obligation, Title = "Synthetic obligation", ReviewState = ReviewState.Published });
+        foreach (var id in new[] { clause, second, otherClause })
+        {
+            var contract = Guid.NewGuid();
+            db.Contracts.Add(new ContractEntity { Id = contract, TenantId = id == otherClause ? other : tenant, ContractNumber = $"S-{id:N}",
+                Title = "Synthetic contract", Status = ContractStatus.Active, CreatedAt = now });
+            db.Set<ContractClauseEntity>().Add(new ContractClauseEntity { Id = id, ContractId = contract,
+                ClauseLibraryId = "synthetic", ReviewState = ReviewState.Published, CreatedAt = now });
+            db.Set<ContractClauseObligationEntity>().Add(new ContractClauseObligationEntity { ContractClauseId = id, ObligationId = obligation });
+        }
+    }
+
+    private sealed class TestPolicy : IExternalReferencePolicy
+    {
+        public bool Enabled = true;
+        public Guid ManualTenantId;
+        public bool PortalEnabled = true;
+        public string CurrentBinding = Binding;
+        public Task<ExternalReferencePolicy?> CurrentAsync(Guid tenantId, Guid clause, string obligation, CancellationToken ct)
+        {
+            var portal = PortalEnabled && tenantId != ManualTenantId;
+            return Task.FromResult<ExternalReferencePolicy?>(Enabled
+                ? new(portal ? "ApprovedPortal" : "ManualLookup", 1, tenantId == ManualTenantId ? Replacement : CurrentBinding,
+                    portal ? Portal : null, DateTimeOffset.UtcNow.AddDays(1))
+                : null);
+        }
+    }
+
+    private sealed class AuditFault { public bool Enabled; }
+
+    private sealed class LogCapture : ILoggerProvider, ILogger
+    {
+        public ConcurrentQueue<string> Entries { get; } = new();
+        public ILogger CreateLogger(string categoryName) => this;
+        public bool IsEnabled(LogLevel level) => true;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? error,
+            Func<TState, Exception?, string> formatter) => Entries.Enqueue(formatter(state, error) + error);
+        public void Dispose() { }
+    }
+
+    private sealed class TestWriter(EfAuditEventWriter writer, AuditFault fault) : IAuditEventWriter
+    {
+        public async Task WriteAsync(Guid tenantId, Guid actorUserId, AuditAction action, string entityType,
+            string entityId, string summary, IReadOnlyDictionary<string, string>? metadata = null, CancellationToken cancellationToken = default)
+        {
+            await writer.WriteAsync(tenantId, actorUserId, action, entityType, entityId, summary, metadata, cancellationToken);
+            if (fault.Enabled) throw new AuditWriteException("Synthetic fault after flush.");
+        }
+    }
+}

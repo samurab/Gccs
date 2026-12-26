@@ -937,6 +937,7 @@ api.MapPortalPackageLifecycleEndpoints();
 api.MapExternalPortalAccessEndpoints();
 api.MapApprovedPackagePortalReviewEndpoints();
 api.MapPortalReviewPackagePreparationEndpoints();
+api.MapExternalReferenceEndpoints();
 
 api.MapPost("/assistant/questions", async (
     AssistantQuestionApiRequest request,
