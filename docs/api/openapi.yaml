@@ -4861,7 +4861,7 @@ components:
         revision: { type: integer, minimum: 1 }
         state:
           type: string
-          enum: [PendingMapping, MappingConfirmed, Reviewed, Overdue, NeedsAttention, UnableToReview, Retired, ReconfirmationRequired]
+          enum: [PendingMapping, MappingConfirmed, Reviewed, Overdue, NeedsAttention, UnableToReview, Retired, ReconfirmationRequired, ReissueRequired]
         custodianMembershipId: { type: string, format: uuid }
         reviewerMembershipId: { type: string, format: uuid }
         reviewDueAt: { type: [string, "null"], format: date }

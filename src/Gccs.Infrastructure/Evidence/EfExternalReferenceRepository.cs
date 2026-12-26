@@ -54,6 +54,19 @@ public sealed class EfExternalReferenceRepository(GccsDbContext db, ICurrentTena
     public Task<ExternalReferenceRecord?> FindAsync(Guid id, CancellationToken ct) =>
         References.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
 
+    public async Task<IReadOnlySet<Guid>> InvalidatedAsync(Guid clause, string obligation, CancellationToken ct)
+    {
+        if (db.Database.ProviderName == "Microsoft.EntityFrameworkCore.InMemory") return new HashSet<Guid>();
+        var invalidated = await db.Database.SqlQuery<Guid>($"""
+            SELECT r.id AS "Value"
+            FROM gccs.external_references r
+            JOIN gccs.external_reference_invalidations i ON i.reference_id = r.id
+            WHERE r.tenant_id = {tenant.TenantId} AND r.contract_clause_id = {clause}
+                AND r.obligation_id = {obligation}
+            """).ToArrayAsync(ct);
+        return invalidated.ToHashSet();
+    }
+
     public async Task SaveAsync(ExternalReferenceRecord value, int? expectedRevision, CancellationToken ct)
     {
         if (value.TenantId != tenant.TenantId || value.UpdatedBy != tenant.UserId)
@@ -63,6 +76,21 @@ public sealed class EfExternalReferenceRepository(GccsDbContext db, ICurrentTena
         {
             if (value.CreatedBy != tenant.UserId || value.Revision != 1 || value.State != "PendingMapping")
                 throw new InvalidOperationException("Invalid initial reference.");
+            if (db.Database.IsNpgsql())
+            {
+                // A concurrent membership change must see this insert, or PostgreSQL must
+                // abort our serializable transaction if that change won the race.
+                var locked = await db.Database.SqlQuery<Guid>($"""
+                    SELECT m.id AS "Value" FROM gccs.tenant_memberships m
+                    JOIN gccs.users u ON u.id = m.user_id
+                    WHERE m.tenant_id = {tenant.TenantId}
+                        AND m.id IN ({value.CustodianMembershipId}, {value.ReviewerMembershipId})
+                        AND m.status = 'Active' AND u.status = 'Active'
+                    ORDER BY m.id FOR SHARE OF m, u
+                    """).ToArrayAsync(ct);
+                if (locked.Length != 2)
+                    throw new ApplicationConcurrencyException("Reference assignment changed.", new DbUpdateConcurrencyException());
+            }
             db.Add(value);
         }
         else

@@ -140,6 +140,10 @@ public sealed class ExternalReferencePostgresTests
         var otherRepository = new EfExternalReferenceRepository(db, new Actor(other.Id, outsider.UserId));
         Assert.Null(await otherRepository.FindAsync(row.Id, default));
         Assert.Null(await otherRepository.FindContractAsync(clause.Id, obligation.Id, default));
+        await VerifyAssignmentRevocationAsync(db, repository, otherRepository, row, reviewer.UserId, other.Id);
+
+        // Exercise the database FK without client-side relationship fixup of reissued rows.
+        db.ChangeTracker.Clear();
         db.Remove(mapping);
         var cascade = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
         Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, Assert.IsType<PostgresException>(cascade.InnerException).SqlState);
@@ -157,5 +161,55 @@ public sealed class ExternalReferencePostgresTests
             $"UPDATE gccs.external_references SET state = 'MappingConfirmed', revision = 3 WHERE id = {row.Id}"));
         Assert.Equal(PostgresErrorCodes.RaiseException, error.SqlState);
         await tx.RollbackAsync();
+    }
+
+    private static async Task VerifyAssignmentRevocationAsync(GccsDbContext db,
+        EfExternalReferenceRepository repository, EfExternalReferenceRepository otherRepository,
+        ExternalReferenceRecord row, Guid reviewerUserId, Guid otherTenant)
+    {
+        Task<IReadOnlySet<Guid>> Invalidated() =>
+            repository.InvalidatedAsync(row.ContractClauseId, row.ObligationId, default);
+        async Task<Guid> Reissue()
+        {
+            var next = row with { Id = Guid.NewGuid(), Code = Guid.NewGuid(), RequestId = Guid.NewGuid() };
+            await repository.SaveAsync(next, null, default);
+            Assert.DoesNotContain(next.Id, await Invalidated());
+            return next.Id;
+        }
+
+        var independent = new TenantMembershipEntity
+        {
+            Id = Guid.NewGuid(), TenantId = otherTenant, UserId = reviewerUserId,
+            Status = MembershipStatus.Active, RoleName = RoleCatalog.Admin
+        };
+        db.Add(independent);
+        await db.SaveChangesAsync();
+        independent.Status = MembershipStatus.Suspended;
+        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlAsync(
+            $"UPDATE gccs.tenant_memberships SET last_accessed_at = now() WHERE id = {row.ReviewerMembershipId}");
+        Assert.Empty(await Invalidated());
+
+        await db.Database.ExecuteSqlAsync(
+            $"UPDATE gccs.tenant_memberships SET status = 'Deactivated' WHERE id = {row.ReviewerMembershipId}");
+        await db.Database.ExecuteSqlAsync(
+            $"UPDATE gccs.tenant_memberships SET status = 'Active' WHERE id = {row.ReviewerMembershipId}");
+        Assert.Equal(row.Id, Assert.Single(await Invalidated()));
+        Assert.Empty(await otherRepository.InvalidatedAsync(row.ContractClauseId, row.ObligationId, default));
+        Assert.Empty(await repository.InvalidatedAsync(Guid.NewGuid(), row.ObligationId, default));
+
+        var second = await Reissue();
+        await db.Database.ExecuteSqlAsync(
+            $"UPDATE gccs.tenant_memberships SET role_name = 'Advisor' WHERE id = {row.CustodianMembershipId}");
+        await db.Database.ExecuteSqlAsync(
+            $"UPDATE gccs.tenant_memberships SET role_name = {RoleCatalog.ComplianceManager} WHERE id = {row.CustodianMembershipId}");
+        Assert.Contains(second, await Invalidated());
+
+        var third = await Reissue();
+        await db.Database.ExecuteSqlAsync($"UPDATE gccs.users SET status = 'Disabled' WHERE id = {reviewerUserId}");
+        await db.Database.ExecuteSqlAsync($"UPDATE gccs.users SET status = 'Active' WHERE id = {reviewerUserId}");
+        var invalidated = await Invalidated();
+        Assert.Contains(third, invalidated);
+        Assert.Equal(3, invalidated.Count);
     }
 }

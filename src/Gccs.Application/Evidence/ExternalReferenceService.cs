@@ -15,7 +15,7 @@ public sealed class ExternalReferenceService(
     IApplicationTransaction transaction, IAuditEventWriter audit, TimeProvider clock)
 {
     private sealed record Access(Guid ContractId, ExternalMember Actor, IReadOnlyList<ExternalMember> Members,
-        ExternalReferencePolicy Policy, DateTimeOffset Now)
+        ExternalReferencePolicy Policy, DateTimeOffset Now, IReadOnlySet<Guid> Invalidated)
     {
         public DateOnly Today => DateOnly.FromDateTime(Now.UtcDateTime);
         public bool CanManage => Has(Actor, Permission.ManageEvidence);
@@ -27,14 +27,15 @@ public sealed class ExternalReferenceService(
             Members.Where(m => Has(m, permission)).Select(m => new ExternalReferenceCandidate(m.MembershipId, m.DisplayName)).ToArray();
 
         public ExternalReferenceLifecycle Lifecycle(ExternalReferenceRecord row) =>
-            new ExternalReferenceLifecycle(row.State, row.DueAt).Effective(row.PolicyBinding == Policy.Binding, Today);
+            row.State != "Retired" && (Invalidated.Contains(row.Id) || !Assigned(row.CustodianMembershipId, row.ReviewerMembershipId))
+                ? new ExternalReferenceLifecycle("ReissueRequired", null)
+                : new ExternalReferenceLifecycle(row.State, row.DueAt).Effective(row.PolicyBinding == Policy.Binding, Today);
 
         public ExternalReferenceSummary Summary(ExternalReferenceRecord row)
         {
             var life = Lifecycle(row);
-            var valid = Assigned(row.CustodianMembershipId, row.ReviewerMembershipId);
-            var map = valid && life.RequiresMapping && Actor.MembershipId == row.CustodianMembershipId;
-            var review = valid && life.AllowsReview && Actor.MembershipId == row.ReviewerMembershipId;
+            var map = life.RequiresMapping && Actor.MembershipId == row.CustodianMembershipId;
+            var review = life.AllowsReview && Actor.MembershipId == row.ReviewerMembershipId;
             return new(row.Id, row.Revision, life.State, row.CustodianMembershipId, row.ReviewerMembershipId,
                 life.DueAt, map || review, (map || review) && Policy.Mode == "ApprovedPortal",
                 map, review, CanManage && row.State != "Retired");
@@ -58,7 +59,7 @@ public sealed class ExternalReferenceService(
         await classification.EnsureAllowedAsync(ContentClassificationPolicy.DefaultUnclassified(),
             TenantDataHandlingWorkflow.EvidenceUpload, tenant.UserId, "Contract", contract.ToString(), ct);
         EnsureFresh(policy, ct);
-        return new(contract, actor, members, policy, clock.GetUtcNow());
+        return new(contract, actor, members, policy, clock.GetUtcNow(), await repository.InvalidatedAsync(clause, obligation, ct));
     }
 
     private void EnsureFresh(ExternalReferencePolicy policy, CancellationToken ct)

@@ -5,6 +5,7 @@ public interface IExternalReferenceRepository
     Task<Guid?> FindContractAsync(Guid contractClauseId, string obligationId, CancellationToken ct);
     Task<IReadOnlyList<ExternalMember>> MembersAsync(CancellationToken ct);
     Task<IReadOnlyList<ExternalReferenceRecord>> ListAsync(Guid contractClauseId, string obligationId, CancellationToken ct);
+    Task<IReadOnlySet<Guid>> InvalidatedAsync(Guid clause, string obligation, CancellationToken ct);
     Task<ExternalReferenceRecord?> FindAsync(Guid id, CancellationToken ct);
     Task SaveAsync(ExternalReferenceRecord value, int? expectedRevision, CancellationToken ct);
 }

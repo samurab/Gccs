@@ -93,7 +93,7 @@ it.each([url + "?q=abc", url + "#a", url + "\n", url.replace("sample", "xn--test
   expect(() => parsePortal({ url: target, expiresAt: new Date(Date.now() + 5000).toISOString() })).toThrow();
 });
 
-it.each([{ ...item, canReveal: "false" }, { ...item, canPreparePortal: true }, { ...item, state: "Retired" }])("fails closed on inconsistent capabilities", async invalid => {
+it.each([{ ...item, state: "ReissueRequired" }, { ...item, canReveal: "false" }, { ...item, canPreparePortal: true }, { ...item, state: "Retired" }])("fails closed on inconsistent capabilities", async invalid => {
   vi.stubGlobal("fetch", fetchMock.mockResolvedValueOnce(Response.json({ ...list, items: [invalid] })));
   render(<CustomerHeldEvidence contractClauseId={id} obligationId="example" />);
   fireEvent.click(screen.getByText("Load references"));
@@ -145,4 +145,12 @@ it("clears a previous custodian attestation when policy changes", async () => {
   fireEvent.click(screen.getByText("Reload references"));
   await screen.findByText("References loaded.");
   expect(screen.getByRole("checkbox")).not.toBeChecked();
+});
+
+it("allows only retirement of a reference after assignment revocation", async () => {
+  await show({ ...list, items: [{ ...item, state: "ReissueRequired", canReveal: false, canConfirmMapping: false }] });
+  expect(screen.getByText(/assignment is no longer valid/)).toBeVisible();
+  expect(screen.getByText("Retire")).toBeVisible();
+  expect(screen.queryByText("Show reference ID")).toBeNull();
+  expect(screen.queryByText("Confirm mapping")).toBeNull();
 });

@@ -188,6 +188,7 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
         <p>Custodian · {list.custodians.find(c => c.membershipId === item.custodianMembershipId)?.displayName ?? item.custodianMembershipId}
           <br />Reviewer · {list.reviewers.find(c => c.membershipId === item.reviewerMembershipId)?.displayName ?? item.reviewerMembershipId}</p>
         {item.reviewDueAt && <p>Review due {item.reviewDueAt} UTC</p>}
+        {item.state === "ReissueRequired" && <p>An assignment is no longer valid. Retire this reference and request a new one.</p>}
         {item.canReveal && <p>{list.mode === "ManualLookup"
           ? "Independently open the approved customer workspace and enter the reference ID there."
           : "Enter the reference ID inside the approved portal. Opening it does not record a review."}</p>}

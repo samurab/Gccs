@@ -3,7 +3,7 @@ import { getApiBaseUrl } from "../runtimeConfig";
 
 const states = [
   "PendingMapping", "MappingConfirmed", "Reviewed", "Overdue", "NeedsAttention",
-  "UnableToReview", "Retired", "ReconfirmationRequired"
+  "UnableToReview", "Retired", "ReconfirmationRequired", "ReissueRequired"
 ] as const;
 
 export type Candidate = { membershipId: string; displayName: string };
@@ -57,6 +57,7 @@ function validItem(item: unknown, mode: string): boolean {
     (!item.canConfirmMapping || ["PendingMapping", "NeedsAttention", "ReconfirmationRequired"].includes(String(item.state))) &&
     (!item.canReview || ["MappingConfirmed", "UnableToReview", "Overdue"].includes(String(item.state))) &&
     item.canReveal === (item.canConfirmMapping || item.canReview) &&
+    !(item.state === "ReissueRequired" && actions.slice(0, 4).some(Boolean)) &&
     (!item.canPreparePortal || (mode === "ApprovedPortal" && item.canReveal === true));
 }
 
