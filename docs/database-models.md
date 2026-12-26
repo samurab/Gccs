@@ -122,3 +122,9 @@ Repository adapters, API tenant context, compliance-content seeding, object-stor
 Corporate retention/disposal approval, deployed migration reconciliation, restore verification and complete tenant-path coverage remain **Partially implemented or unverified**. Feature-specific retention and cleanup code does not establish an approved corporate retention schedule. Table names such as `payroll_records` do not authorize sensitive payroll ingestion under the No-CUI posture.
 
 The [SOC 2 system boundary index](soc2/system-boundary-index.md) records the assessed boundary, evidence limitations and required follow-up.
+
+## Customer-held references
+
+Migration [AddCustomerHeldReferences](../src/Gccs.Infrastructure/Persistence/Migrations/20261226041831_AddCustomerHeldReferences.cs) adds tenant/membership and contract/clause alternate keys over existing unique IDs. Composite foreign keys bind each new reference to its tenant, contract, clause, published obligation association and two memberships. Publication and active status are checked on access. Restrictive deletes protect referenced parents, including against delete/recreate. Soft removal hides the workflow. No existing evidence rows are converted.
+
+The external_references table separates the private UUID from the internal ID, deduplicates creation per tenant/request ID and uses revision for optimistic concurrency. Database triggers protect identity, retirement and history. The external_reference_policies table holds append-only operator settings, separate from workflow rows. Its default is empty. See [configuration, recovery and rollback](customer-held-evidence.md).

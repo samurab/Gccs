@@ -1,0 +1,103 @@
+# Customer-held evidence operating procedure
+
+**Implemented, disabled by default.** Internal No-CUI workflow. No activation, deployment, customer contact or production migration is authorized by this document. **Do not claim** document viewing, verified customer access, certification, compliance, readiness credit or an assessment boundary determination.
+
+## Boundary and operators
+
+The contractor approves the parent context and combined metadata, including whether the opaque code itself is eligible. Exclude CUI, FCI, restricted information, protection data, credentials, customer documents, titles, paths, file URLs, version labels, findings and approval records. Do not paste them into FeDril, logs, tickets or screenshots. Retain raw approvals and version mappings in the contractor environment. No uploads, customer API connection, resolver or automated transfer are part of this flow.
+
+FeDril maintains the application, tenant controls, configuration validation, audit, shutdown and release process. The contractor controls users, devices, permissions, publishing, mapping, retention, repository logs and destination review. It can operate alone. An optional service provider may help inside the customer environment under explicit customer authority. There is no delegated FeDril workflow here. Do not grant contractor roles to circumvent missing expiring delegation.
+
+## Access and lifecycle
+
+See [OpenAPI](api/openapi.yaml) and [database model](database-models.md). All routes use the authenticated tenant, active user and active contractor membership on an active or trialing NoCui tenant. Require ViewContracts, ViewObligations and ViewEvidence, the current No-CUI acknowledgement, applicable data-handling notice, an active contract, nonremoved clause, published obligation and current policy for that exact association. Owner, Admin, Compliance Manager and Contributor are the supported contractor roles. Neither Advisor nor Auditor qualifies.
+
+| Action | Additional authority and effect |
+| --- | --- |
+| GET collection under contract-obligations/{contractClauseId}/{obligationId}/external-references | Summary, revision, freshness, server capabilities and eligible candidates for managers. No code or target. |
+| POST collection | ManageEvidence assigns two distinct active members by membership ID. Send a new request UUID and current policy binding. Reload after ambiguous failures before creating again. Duplicate IDs conflict. |
+| POST reveal-code | Only assigned custodian during setup or reconfirmation, or assigned reviewer while review is available. Returns the private code after audit. |
+| POST prepare-portal | Same stage and actor restrictions plus ApprovedPortal. Returns only the static URL and a deadline of at most 30 seconds. |
+| POST confirm-mapping | Assigned custodian with ManageEvidence confirms one exact retained version. |
+| POST review | Assigned reviewer with ApproveEvidence records Reviewed with a future UTC calendar date, NeedsAttention to suspend and remap, or UnableToReview to retry without credit. Due dates become overdue at the start of that UTC date. |
+| POST retire | ManageEvidence permanently closes the reference, including when an assignee leaves. History remains. |
+
+Commands use /api/external-references/{internalId}/ and the current revision and policy binding. Never use the lookup code as a route key. Only the review command accepts an outcome and optional due date. Internal storage also records scope, assignments, immutable identifiers, lifecycle, actors and UTC timestamps. No generic evidence, report, search, AI, notification, score or obligation update is requested. A successful prepare event records preparation only. Audit failure withholds disclosure and rolls back the transaction. Reload after a conflict or lost response. A new version always needs a new code.
+
+## Controlled configuration
+
+There is no browser administration endpoint. A separately authorized operator appends records to gccs.external_reference_policies on the shared primary under change control. Separate operator insert privileges from the runtime role. Verify the runtime can acquire SHARE table locks and read policies without appending them. Owner-based local tests do not establish production grants. Do not broaden access to resolve a failed check. Never grant customer database access. Serialize operator changes, verify the expected last sequence and approval independently, and inspect the result on every instance. Never edit old rows. Missing, malformed or expired settings deny use. A database failure cannot authorize an action.
+
+A null tenant_id is global. Only the exact payload Enabled opens the global switch. Disabled closes it. Each global change invalidates **every** older tenant setting. A tenant row uses the exact tenant UUID and a strict JSON payload. Its revision equals the number of rows for that tenant including this row, invalid rows and stops. Each enabled change needs a fresh sanitized approval ID. One exact clause/obligation pair per tenant is supported at a time. Changing scope makes earlier parents unavailable until freshly authorized. No implicit fallback. The sequence and full payload bind decisions even if settings are restored. Reconfirm then review again after a change.
+
+Disabled templates follow. Replace placeholders only in a separately approved configuration process. The expiry uses UTC with Z. Confirm the current notice version and explicit manual transfer approval. Never add navigation fields to ManualLookup, even null. For ApprovedPortal compare origin and page to independently reviewed approvedHost and approvedPage. Require one lowercase ASCII tenant label and literal safe site/page segments. No alternate ports, query, redirect, fragment, sharing link, encoding or wildcard. Matching fields alone cannot prove independent customer approval.
+
+```json
+{
+  "tenantId": "<tenant-uuid>", "contractClauseId": "<clause-uuid>", "obligationId": "<catalog-key>",
+  "enabled": false, "mode": "ManualLookup", "revision": 1, "expiresAt": "2000-01-01T00:00:00Z",
+  "approvalId": "EXAMPLE", "noticeVersion": "no-cui-mvp-v1", "manualTransferApproved": false,
+  "procedureId": "EXAMPLE"
+}
+```
+
+```json
+{
+  "tenantId": "<tenant-uuid>", "contractClauseId": "<clause-uuid>", "obligationId": "<catalog-key>",
+  "enabled": false, "mode": "ApprovedPortal", "revision": 1, "expiresAt": "2000-01-01T00:00:00Z",
+  "approvalId": "EXAMPLE", "noticeVersion": "no-cui-mvp-v1", "manualTransferApproved": false,
+  "origin": "https://<tenant>.sharepoint.us", "approvedHost": "<tenant>.sharepoint.us",
+  "page": "/sites/<site>/SitePages/<page>.aspx", "approvedPage": "/sites/<site>/SitePages/<page>.aspx"
+}
+```
+
+## Synthetic walkthrough and customer procedure
+
+1. In an isolated fixture, assign two different people from **Obligation detail → Customer-held evidence → Load references**. Select **Add external reference**. The custodian deliberately reveals the reference ID.
+2. For ManualLookup, independently open the approved workspace using the customer procedure. For ApprovedPortal, separately prepare the page, inspect the host and explicitly follow the short-lived link. Manually enter the code only inside the workspace. Stop on mismatch, expiry or unexpected redirects. Never use another method as fallback.
+3. In the proposed SharePoint GCC High setup the contractor restricts a customer-only index and document library separately. Use ReferenceCode (unique indexed text), EvidenceLocation (internal existing-access link), EvidenceVersion, MappingStatus, Custodian and VerifiedOn. Limit edit rights to custodians, give reviewers only authorized read access, and test library and direct-link denial independently. A view filter is insufficient. Retain prior versions. Match exactly one active code and verify the precise retained version before confirmation. Never repoint an existing mapping. The fixed page may contain a List web part. Customer administrators verify publication rights, authentication redirects and the complete navigation chain.
+4. Use the standalone fixture below to distinguish a retained version from the current one. Reject missing, ambiguous, retired and inaccessible entries. The custodian confirms the mapping. The reviewer independently checks it and returns to record only the permitted outcome. No click, return, timeout or successful lookup constitutes review.
+5. On a handover, the contractor records named verifiers and times internally. Its access administrator revokes outgoing FeDril membership and tests old sessions. Its repository administrator separately revokes customer permissions and sessions, reviews credentials and tests direct-link denial. The custodian verifies retained versions. Retire unresolved work, authorize replacements individually and reissue with new codes. Test denial before new grants. Preserve original actors, mappings and decisions. An unchanged procedure requires no software deployment.
+
+## Shutdown and recovery
+
+For an incident, stop the affected tenant by appending a disabled row, or append a global Disabled row. Verify denial on each instance. Restrict the customer page and index separately. Preserve minimal event IDs and times, alert the incident owner through approved channels and review disclosure history. A disclosed code or link cannot be recalled. An already displayed link can remain usable until local expiry or closure if policy changes without a browser signal. Require customer-side access checks on every visit. Verify reverse proxy, browser, telemetry, replay and diagnostic body/query exclusions before any pilot. Never attach sensitive traces. Resume only after fresh approval, revision, mapping confirmation and human review.
+
+Apply 20261226041831_AddCustomerHeldReferences only through approved migration controls. Inspect locks, existing keys, backup and recovery first. Validate upgrade, empty downgrade to 20260926221414_RecoverSspExportReviewPolicy and re-upgrade locally. Downgrade rejects populated feature tables. For populated systems disable, retain schema and history, and use a compatible application rollback or reviewed forward fix. Restrictive foreign keys prevent destructive removal of referenced parents. Investigate blocked maintenance instead of bypassing protections.
+
+## Verification and acceptance
+
+Use a fresh isolated loopback PostgreSQL instance with synthetic data only. Confirm the database and output directories before execution. Set GCCS_TEST_POSTGRES_CONNECTION only for the dedicated PostgreSQL tests. The real browser spec needs two preconfigured local tenants, separate active users and acknowledged notices as described in [the fixture contract](../apps/web/e2e-real/customer-held-evidence.spec.ts). Provide dedicated loopback PLAYWRIGHT_BASE_URL and PLAYWRIGHT_API_URL. Use new Playwright output paths on each run. Never use staging or customer services.
+
+```sh
+dotnet build Gccs.slnx
+dotnet test tests/Gccs.Api.Tests/Gccs.Api.Tests.csproj --filter 'FullyQualifiedName~ExternalReference'
+node --test tests/fixtures/customer-held-index.test.mjs
+npm run lint:openapi
+npm run lint:web
+npm run test:web
+npm run build:web
+npm run test:e2e -- customer-held-evidence.spec.ts --output "$(mktemp -d)"
+FEDRIL_LOCAL_REFERENCE_FIXTURE=1 npm run test:e2e:real -- customer-held-evidence.spec.ts --output "$(mktemp -d)"
+```
+
+Evidence references below identify reproducible checks, not retained customer results. Local passes apply only to the specified fixtures. Both means ManualLookup and ApprovedPortal. Live customer validation remains pending for every row.
+
+| Method | Prerequisite and check | Expected | Local observation | Owner | Evidence location | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| Both | Active pair, assigned users | Only eligible actor at each stage | API and local Chromium exercised separate actors on two tenants | FeDril | ExternalReferenceEndpointTests | Pass |
+| Both | Shared catalog key, different parents | No substitution or cross-tenant access | Composite keys rejected mismatches | FeDril | ExternalReferencePostgresTests | Pass |
+| ManualLookup | No destination configured | No portal or outbound traffic | Intercepted browser observed neither | FeDril | e2e/customer-held-evidence.spec.ts | Pass |
+| ApprovedPortal | Two synthetic codes | Same fixed page without code or opener | Local interception checked request and headers | FeDril | e2e/customer-held-evidence.spec.ts | Pass |
+| Both | Separate mappings for retained and current versions | Exact match only | Synthetic index distinguished both | Contractor custodian | tests/fixtures/customer-held-index.test.mjs | Pass |
+| Both | Missing, ambiguous, retired or unreadable mapping | Fail closed | Standalone fixture returned no version | Contractor custodian | tests/fixtures/customer-held-index.test.mjs | Pass |
+| Both | Revoked membership and replacement | Old access denied, history retained | Retire and reissue exercised | FeDril | ExternalReferenceEndpointTests | Pass |
+| Both | Expired review or adverse outcome | No automatic credit | Lifecycle evaluated due dates and remapping | FeDril | ExternalReferencePolicyTests | Pass |
+| Both | Failed audit and concurrent submissions | No disclosure or partial write, one winner | PostgreSQL fault injection and conflict | FeDril | ExternalReferenceEndpointTests | Pass |
+| Both | Policy change and shutdown | Old approval cannot revive | Global stop, malformed update and reused revisions denied | FeDril | ExternalReferencePostgresTests | Pass |
+| Both | Sensitive markers across all sinks | No code or target outside intentional disclosure | Local checks covered API bodies, audit, logs, reports, evidence search, AI retrieval and browser storage. Gateway and telemetry verification outstanding | FeDril operations | Restricted release evidence | Pending |
+| Both | Denied device, account, direct link and revoked sessions | Customer denies access independently | No customer tests | Contractor access administrator | Customer access log | Pending |
+| Both | Partner change, retained versions and unresolved assignments | Verify both revocations and replacement authorization | No customer handover | Contractor owner | Customer handover record | Pending |
+| ApprovedPortal | Published page and redirect chain | Only approved path and approved authentication | No live navigation | Contractor site administrator | Customer page review | Pending |
+
+Before code merge, verify intended diff, compatible migration, local High checks, no unresolved defects, current reviewed head, approvals, required GitHub checks and deployment effects. A push to main triggers the staging workflow. Do not merge without an authorized deployment path. Pilot activation separately requires contractor acceptance of all live checks, metadata and transfer eligibility, access and retention proof, operator shutdown rehearsal, release approval and explicit activation authority. See [control implications](security-control-implications.md).

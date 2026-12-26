@@ -272,3 +272,7 @@ These are design objectives, not a declaration that every deployed or workforce 
 - Malware scanning for uploads.
 - Least-privilege administrative access.
 - Backup, retention, export, and deletion workflows.
+
+## Customer-held evidence
+
+Implemented, disabled by default. The obligation panel uses the two-key association and a separate API family. ExternalReferenceService resolves the actor and parent on each request, uses ExternalReferenceLifecycle for decisions and commits through the existing serializable transaction and audit ports. ExternalReferencePolicyReader validates the current operator configuration locally. No customer service is called by the API. The browser can present a fixed page only after a separate authorized preparation. See the [operating procedure and limitations](customer-held-evidence.md).

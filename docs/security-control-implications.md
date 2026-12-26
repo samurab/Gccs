@@ -103,3 +103,9 @@ Before a feature is complete, answer yes to each applicable question:
 - Production support must treat tenant isolation defects, unauthorized access, accidental prohibited uploads, accidental CUI uploads in unapproved tenants, and report/evidence exposure as security events.
 - Release notes must call out the tenant data handling posture and known storage/scanning limitations.
 - Any feature that changes what customer data can be stored, processed, searched, exported, or used by AI requires security and product review before release.
+
+## Customer-held evidence
+
+Implemented, disabled by default. See the [runbook and acceptance matrix](customer-held-evidence.md). Current contractor membership, server permissions, current boundary acknowledgement and stage-specific assignment limit disclosure. An append-only policy sequence prevents restoration of prior review eligibility after a switch. Minimal audit records distinguish deliberate code disclosure and portal preparation from human review. The browser can retain a disclosed destination outside FeDril. Customer-side authentication, version retention and permission enforcement remain outside server observation.
+
+For SOC 2 Type 1 preparation, retain design evidence for logical access (CC6), change control (CC8) and incident response (CC7). Open evidence includes deployed settings, access reviews, upstream log exclusions, customer denial and retention checks, and shutdown rehearsal. These mappings are internal review aids. No operating effectiveness, scope conclusion or assurance opinion is implied.
