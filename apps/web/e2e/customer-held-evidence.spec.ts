@@ -1,0 +1,122 @@
+import { expect, test } from "@playwright/test";
+
+test.use({ trace: "off", screenshot: "off", video: "off", serviceWorkers: "block" });
+
+const portal = "https://synthetic.sharepoint.us/sites/lookup/SitePages/Index.aspx";
+const codes = ["3c14e4c0-4b19-45d7-8795-348c0adff470", "3c14e4c0-4b19-45d7-8795-348c0adff471"];
+const obligation = {
+  id: "example", contractId: "11111111-1111-1111-1111-111111111111", contractNumber: "Local-1",
+  contractTitle: "Local test", contractClauseId: "22222222-2222-2222-2222-222222222222",
+  clauseNumber: "1", obligationId: "local", source: "Example", sourceUrl: "/",
+  title: "Synthetic obligation", plainEnglishSummary: "Verify", requiredAction: "Check",
+  ownerFunction: "Operations", riskLevel: "High", status: "Open", statusCode: "open",
+  dueAt: "2030-06-01", module: "Cybersecurity", evidenceExamples: [], confidence: "high",
+  lastReviewedAt: "2026-01-01", linkedTasks: [], linkedEvidence: []
+};
+
+for (const mode of ["ManualLookup", "ApprovedPortal"]) {
+  test(`${mode} uses only deliberate, isolated disclosures`, async ({ page, context, baseURL }) => {
+    if (!baseURL || new URL(baseURL).hostname !== "127.0.0.1") throw new Error("Loopback test only");
+    const items = codes.map((_, i) => ({
+      id: `33333333-3333-4333-8333-33333333333${i}`, revision: 1, state: "PendingMapping",
+      custodianMembershipId: "44444444-4444-4444-8444-444444444444",
+      reviewerMembershipId: "55555555-5555-4555-8555-555555555555",
+      reviewDueAt: null, canReveal: true, canConfirmMapping: true, canPreparePortal: mode === "ApprovedPortal",
+      canReview: false, canRetire: false
+    }));
+    let prepared = 0;
+    let visits = 0;
+    let unexpected = 0;
+    let unsafeHeaders = false;
+    let clipboardCalls = 0;
+    await context.exposeFunction("reportClipboard", () => { clipboardCalls++; });
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: Reflect.get(window, "reportClipboard") } });
+    });
+    await context.route("**/*", async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.href === portal && mode === "ApprovedPortal") {
+        visits++;
+        const headers = await request.allHeaders();
+        unsafeHeaders ||= !!(headers.authorization || headers.cookie || headers.referer ||
+          request.postData() || request.method() !== "GET" || !request.isNavigationRequest());
+        return route.fulfill({ contentType: "text/html", body: '<link rel="icon" href="data:,"><main>Local portal fixture</main>' });
+      }
+      if (url.origin === baseURL && !url.pathname.startsWith("/api/")) return route.continue();
+      if (!["localhost", "127.0.0.1"].includes(url.hostname) || !url.pathname.startsWith("/api/")) {
+        unexpected++;
+        return route.abort();
+      }
+      const path = url.pathname;
+      if (path === "/api/me/access") return route.fulfill({ json: {
+        tenantId: obligation.contractId, userId: items[0].custodianMembershipId, roles: ["Admin"],
+        userEmail: "local@example.com", permissions: ["ViewContracts", "ViewObligations", "ViewEvidence", "ManageEvidence"],
+        rolePermissionMatrix: {}
+      } });
+      if (path === "/api/compliance/overview") return route.fulfill({ json: {
+        productPromise: "Example", mvpDataPosture: "No-CUI", priorityObligations: [], alerts: [], modules: []
+      } });
+      if (path === "/api/development/testing-context") return route.fulfill({ json: { tenants: [], roles: [], personas: [] } });
+      if (path === "/api/contract-obligations") return route.fulfill({ json: [obligation] });
+      if (path.endsWith("/local")) return route.fulfill({ json: obligation });
+      if (path.endsWith("/external-references")) return route.fulfill({ json: {
+        mode, items, policyBinding: "A".repeat(64), policyExpiresAt: new Date(Date.now() + 3600000).toISOString(),
+        canCreate: false, custodians: [], reviewers: []
+      } });
+      if (path.endsWith("/reveal-code")) return route.fulfill({ json: { code: codes[items.findIndex(item => path.includes(item.id))] } });
+      if (path.endsWith("/prepare-portal")) {
+        prepared++;
+        return route.fulfill({ json: { url: portal, expiresAt: new Date(Date.now() + 30000).toISOString() } });
+      }
+      if (path.startsWith("/api/external-references/")) unexpected++;
+      return route.fulfill({ json: [] });
+    });
+
+    await page.goto("/app");
+    await page.getByRole("link", { name: /Obligations/ }).click({ timeout: 7000 });
+    await page.getByRole("button", { name: "View details" }).click({ timeout: 5000 });
+    await page.getByText("Load references").click();
+    const panel = page.getByRole("region", { name: "Customer-held evidence" });
+    const triggers = panel.getByText("Show reference ID");
+    await triggers.first().focus();
+    await page.keyboard.press("Enter");
+    await expect(panel.locator("code")).toHaveCount(1);
+    expect((await panel.locator("code").textContent()) === codes[0]).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(panel.locator("code")).toHaveCount(0);
+    await expect(panel.locator("a,iframe,input[type=file]")).toHaveCount(0);
+    await expect(page.locator('link[href*="sharepoint"]')).toHaveCount(0);
+    const open = panel.getByText("Open customer portal");
+    if (mode === "ManualLookup") {
+      await expect(open).toHaveCount(0);
+      expect(prepared).toBe(0);
+      expect(context.pages()).toHaveLength(1);
+      expect(visits).toBe(0);
+    } else {
+      for (let i = 0; i < items.length; i++) {
+        await open.nth(i).click();
+        const link = panel.getByRole("link");
+        await expect(link).toHaveAttribute("href", portal);
+        expect(visits).toBe(0);
+        if (!i) {
+          await panel.getByText("Dismiss").click();
+          await expect(link).toHaveCount(0);
+        }
+      }
+      const popup = context.waitForEvent("page");
+      await panel.getByRole("link").click();
+      const customer = await popup;
+      await expect(customer.getByText("Local portal fixture")).toBeVisible();
+      expect(await customer.evaluate(() => window.opener === null && document.referrer === "")).toBe(true);
+      expect(prepared).toBe(2);
+      expect(visits).toBe(1);
+      expect(unsafeHeaders).toBe(false);
+    }
+    const leaked = await page.evaluate(markers => markers.some(value =>
+      JSON.stringify([localStorage, sessionStorage, history.state, location.href]).includes(value)), [...codes, portal]);
+    expect(leaked).toBe(false);
+    expect(clipboardCalls).toBe(0);
+    expect(unexpected).toBe(0);
+  });
+}
