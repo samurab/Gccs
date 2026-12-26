@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 // Opt in only with a disposable, preconfigured local fixture. No browser or test endpoint can set policy.
 // Seed the two standard development tenants, create one synthetic contract per tenant using the
@@ -10,20 +10,21 @@ test.skip(process.env.FEDRIL_LOCAL_REFERENCE_FIXTURE !== "1", "Requires disposab
 for (const [index, tenant] of ["alpha", "beta"].entries()) {
   const manual = index === 0;
   test(`customer-held evidence · ${manual ? "manual lookup" : "approved portal"} with separate actors`,
-    async ({ context, baseURL }) => {
+    async ({ browser, context, baseURL }) => {
       const api = process.env.PLAYWRIGHT_API_URL ?? "http://127.0.0.1:5063";
       if (![api, baseURL].every(origin => /^http:\/\/127\.0\.0\.1:\d+$/.test(origin ?? ""))) {
         throw new Error("Requires loopback-only servers.");
       }
       let egress = 0;
-      await context.route("**/*", route => {
+      const restrictEgress = (actorContext: BrowserContext) => actorContext.route("**/*", route => {
         if ([baseURL, api].includes(new URL(route.request().url()).origin)) return route.continue();
         egress++;
         return route.abort();
       });
 
-      async function signIn(manager: boolean) {
-        const page = await context.newPage();
+      async function signIn(actorContext: BrowserContext, manager: boolean) {
+        await restrictEgress(actorContext);
+        const page = await actorContext.newPage();
         await page.addInitScript(settings => {
           for (const [key, value] of Object.entries(settings)) localStorage.setItem("gccs." + key, value);
         }, {
@@ -60,7 +61,7 @@ for (const [index, tenant] of ["alpha", "beta"].entries()) {
         return value;
       }
 
-      const custodian = await signIn(true);
+      const custodian = await signIn(context, true);
       const person = "Tenant " + (manual ? "Alpha" : "Beta");
       await custodian.getByRole("combobox", { name: "Custodian", exact: true }).selectOption({ label: person + " ComplianceManager" });
       await custodian.getByRole("combobox", { name: "Reviewer", exact: true }).selectOption({ label: person + " TenantAdmin" });
@@ -74,17 +75,22 @@ for (const [index, tenant] of ["alpha", "beta"].entries()) {
       await expect(active.getByText("Record review")).toHaveCount(0);
       await custodian.close();
 
-      const reviewer = await signIn(false);
-      expect(!!code && code === await reveal(reviewer)).toBe(true);
-      const review = reviewer.locator(".customer-held article").last();
-      await review.getByLabel("Review outcome").selectOption("Reviewed");
-      await review.getByLabel(/Next review date/).fill(new Date(Date.now() + 604800000).toISOString().slice(0, 10));
-      await review.getByText("Record review").click();
-      await expect(review).toContainText("Review due");
-      await review.getByText("Retire", { exact: true }).click();
-      await review.getByText("Confirm retirement").click();
-      await expect(review).toContainText("Retired");
-      await expect(review.locator("button,a")).toHaveCount(0);
+      const reviewerContext = await browser.newContext({ baseURL, serviceWorkers: "block" });
+      try {
+        const reviewer = await signIn(reviewerContext, false);
+        expect(!!code && code === await reveal(reviewer)).toBe(true);
+        const review = reviewer.locator(".customer-held article").last();
+        await review.getByLabel("Review outcome").selectOption("Reviewed");
+        await review.getByLabel(/Next review date/).fill(new Date(Date.now() + 604800000).toISOString().slice(0, 10));
+        await review.getByText("Record review").click();
+        await expect(review).toContainText("Review due");
+        await review.getByText("Retire", { exact: true }).click();
+        await review.getByText("Confirm retirement").click();
+        await expect(review).toContainText("Retired");
+        await expect(review.locator("button,a")).toHaveCount(0);
+      } finally {
+        await reviewerContext.close();
+      }
       expect(egress).toBe(0);
     });
 }

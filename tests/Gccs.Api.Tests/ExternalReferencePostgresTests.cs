@@ -160,8 +160,11 @@ public sealed class ExternalReferencePostgresTests
         // Exercise the database FK without client-side relationship fixup of reissued rows.
         db.ChangeTracker.Clear();
         db.Remove(mapping);
-        var cascade = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
-        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, Assert.IsType<PostgresException>(cascade.InnerException).SqlState);
+        var removal = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        var restriction = Assert.IsType<PostgresException>(removal.InnerException);
+        // PostgreSQL 18 distinguishes ON DELETE RESTRICT from a foreign-key violation.
+        Assert.Contains(restriction.SqlState, new[] { PostgresErrorCodes.ForeignKeyViolation, PostgresErrorCodes.RestrictViolation });
+        Assert.Equal("FK_external_references_contract_clause_obligations_contract_cl~", restriction.ConstraintName);
         db.ChangeTracker.Clear();
 
         // Keep a stale tracked instance while an intervening statement wins at the database.

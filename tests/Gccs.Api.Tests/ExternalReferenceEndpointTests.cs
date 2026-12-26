@@ -487,6 +487,36 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
         Assert.Equal(2, await db.AuditLogEntries.CountAsync(e => e.TenantId == tenant));
+
+        await Send(client, custodian, Collection, Create, 204);
+        var pending = (await List(client, custodian)).Items.Single(x => x.State == "PendingMapping");
+        await Send(client, custodian, Route(pending.Id, "confirm-mapping"), Command(), 204);
+        var reviewPath = Route(pending.Id, "review");
+        var due = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(7);
+        var review = new ExternalReferenceCommand(2, Binding, "Reviewed", due);
+        fault.Enabled = true;
+        await Send(client, reviewer, reviewPath, review, 500);
+        var unchanged = (await List(client, reviewer)).Items.Single(x => x.Id == pending.Id);
+        Assert.Equal("MappingConfirmed", unchanged.State);
+        Assert.Equal(2, unchanged.Revision);
+        Assert.Null(unchanged.ReviewDueAt);
+        Assert.Equal(4, await db.AuditLogEntries.CountAsync(e => e.TenantId == tenant));
+        fault.Enabled = false;
+
+        using var reviewRequest = Request(reviewer, reviewPath, review);
+        using var retireRequest = Request(custodian, Route(pending.Id, "retire"), Command(2));
+        var reviewTask = client.SendAsync(reviewRequest);
+        var retireTask = client.SendAsync(retireRequest);
+        await Task.WhenAll(reviewTask, retireTask);
+        using var reviewed = await reviewTask;
+        using var retired = await retireTask;
+        Assert.Equal([204, 409], new[] { (int)reviewed.StatusCode, (int)retired.StatusCode }.Order().ToArray());
+        var final = (await List(client, custodian)).Items.Single(x => x.Id == pending.Id);
+        Assert.Equal(3, final.Revision);
+        var reviewWon = (int)reviewed.StatusCode == 204;
+        Assert.Equal(reviewWon ? "Reviewed" : "Retired", final.State);
+        Assert.Equal(reviewWon ? due : (DateOnly?)null, final.ReviewDueAt);
+        Assert.Equal(5, await db.AuditLogEntries.CountAsync(e => e.TenantId == tenant));
     }
 
     private IEnumerable<(string Path, object? Body)> AllRequests(Guid id)
