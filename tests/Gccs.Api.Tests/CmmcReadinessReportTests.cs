@@ -106,6 +106,55 @@ public sealed class CmmcReadinessReportTests : IClassFixture<WebApplicationFacto
             audit.EntityType == "Report" && audit.Action == AuditAction.Created && audit.MetadataJson.Contains("CmmcReadiness", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task Keyed_retry_requires_same_actor_inputs_and_current_permissions_without_additional_writes()
+    {
+        var ids = StoryIds.ForCase("cmmc-replay");
+        await using var factory = CreateFactory("cmmc-replay", db => SeedScenario(db, ids));
+        using var client = factory.CreateClient();
+        var actor = Guid.NewGuid();
+        const string key = "readiness-retry";
+        async Task<HttpResponseMessage> Send(string operation, Guid user, params Permission[] permissions)
+        {
+            using var request = CreateRequest<object?>(HttpMethod.Post,
+                $"/api/reports/cmmc-readiness?assessmentId={ids.AssessmentId}", null, ids.TenantId, permissions);
+            request.Headers.Remove("X-Gccs-Dev-User");
+            request.Headers.Add("X-Gccs-Dev-User", user.ToString());
+            request.Headers.Add("Idempotency-Key", operation);
+            return await client.SendAsync(request);
+        }
+
+        Permission[] allowed = [Permission.ManageReports, Permission.ViewEvidence];
+        using var created = await Send(key, actor, allowed);
+        using var replay = await Send(key, actor, allowed);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, replay.StatusCode);
+        Assert.Equal("false", created.Headers.GetValues("Idempotency-Replayed").Single());
+        Assert.Equal("true", replay.Headers.GetValues("Idempotency-Replayed").Single());
+        Assert.Equal(created.Headers.Location, replay.Headers.Location);
+        Assert.Equal(await created.Content.ReadAsStringAsync(), await replay.Content.ReadAsStringAsync());
+
+        using var denied = await Send(key, actor, Permission.ViewReports);
+        using var changedVisibility = await Send(key, actor, Permission.ManageReports);
+        using var differentActor = await Send(key, Guid.NewGuid(), allowed);
+        using var invalid = await Send(new string('a', 129), actor, allowed);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, changedVisibility.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, differentActor.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        var evidence = await db.EvidenceItems.SingleAsync(item => item.Id == ids.EvidenceItemId);
+        evidence.Classification = ContentClassification.Cui;
+        await db.SaveChangesAsync();
+        using var restricted = await Send(key, actor, allowed);
+        Assert.Equal(HttpStatusCode.Forbidden, restricted.StatusCode);
+        Assert.Single(await db.Reports.Where(row => row.TenantId == ids.TenantId).ToListAsync());
+        Assert.Single(await db.AuditLogEntries.Where(row => row.TenantId == ids.TenantId &&
+            row.EntityType == "Report" && row.Action == AuditAction.Created).ToListAsync());
+    }
+
     [Theory]
     [InlineData(ContentClassification.Unknown)]
     [InlineData(ContentClassification.Prohibited)]

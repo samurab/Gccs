@@ -31,7 +31,8 @@ public interface IReportRepository
         Guid assessmentId,
         Guid actorUserId,
         bool includeEvidenceLinks,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null);
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        CmmcReportRequestIdentity? identity = null);
 
     Task<SprsReadinessReportDto> SaveSprsReadinessReportAsync(
         SprsReadinessSnapshotDto snapshot,

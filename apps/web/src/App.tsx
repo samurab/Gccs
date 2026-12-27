@@ -792,6 +792,7 @@ export function App() {
   const [subcontractorDetailMessage, setSubcontractorDetailMessage] = useState("");
   const [reportStatus, setReportStatus] = useState<"idle" | "loading" | "ready" | "failed">("idle");
   const [reportMessage, setReportMessage] = useState("");
+  const pendingCmmcReportRequest = useRef<{ fingerprint: string; key: string } | null>(null);
   const pendingSprsReportRequest = useRef<{ fingerprint: string; idempotencyKey: string ;} | null>(null);
   const [notificationPreferenceStatus, setNotificationPreferenceStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [notificationPreferenceMessage, setNotificationPreferenceMessage] = useState("");
@@ -2474,7 +2475,14 @@ export function App() {
     if (!workflowClassification) { setReportMessage("Select a workflow classification before report generation."); return; }
     setReportStatus("loading");
     setReportMessage("");
-    const result = await generateCmmcReadinessReport(assessmentId, workflowClassification);
+    // Keep the same operation key if a response was lost after the server committed.
+    const fingerprint = JSON.stringify([access.tenantId, access.userId, assessmentId, workflowClassification]);
+    const pending = pendingCmmcReportRequest.current?.fingerprint === fingerprint
+      ? pendingCmmcReportRequest.current
+      : { fingerprint, key: crypto.randomUUID() };
+    pendingCmmcReportRequest.current = pending;
+    const result = await generateCmmcReadinessReport(assessmentId, workflowClassification, pending.key);
+    if (result.data && pendingCmmcReportRequest.current === pending) pendingCmmcReportRequest.current = null;
     handleGeneratedReportResult(result.data, result.error, "CMMC readiness report generated.");
   }
 
@@ -2547,7 +2555,7 @@ export function App() {
       // An earlier history read cannot include this just-committed snapshot.
       historyRequest.current = null;
       setHistoryStatus(current => current === "loading" ? "ready" : current);
-      setGeneratedReports((currentReports) => [report, ...currentReports]);
+      setGeneratedReports(current => [report, ...current.filter(item => item.id !== report.id)]);
       setRecentReports((currentReports) => [
         reportHistoryItem(report),
         ...currentReports.filter((candidate) => candidate.id !== report.id)

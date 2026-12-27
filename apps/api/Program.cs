@@ -4120,8 +4120,29 @@ api.MapPost("/reports/cmmc-readiness", async (
     CancellationToken cancellationToken) =>
 {
     var includeEvidenceLinks = httpContext.User.HasClaim(ApiSecurityExtensions.PermissionClaimType, Permission.ViewEvidence.ToString());
-    var report = await service.GenerateAsync(assessmentId, tenantContext.UserId, includeEvidenceLinks, cancellationToken,
-        request.Classification, request.AiOutputId);
+    string? key = null;
+    if (httpContext.Request.Headers.TryGetValue("Idempotency-Key", out var values))
+    {
+        key = values.Count == 1 ? values[0] : null;
+        if (string.IsNullOrEmpty(key) || key.Length > 128 || key.Any(c => c is < '!' or > '~' or ','))
+            return ApiProblemDetails.Create(httpContext, "Invalid idempotency key",
+                "Supply one Idempotency-Key with 1 to 128 visible ASCII characters excluding commas.",
+                StatusCodes.Status400BadRequest, "invalid_idempotency_key");
+    }
+
+    CmmcReadinessReportDto? report;
+    try
+    {
+        report = await service.GenerateAsync(assessmentId, tenantContext.UserId, includeEvidenceLinks, cancellationToken,
+            request.Classification, request.AiOutputId, key);
+    }
+    catch (CmmcReportConflictException exception)
+    {
+        return ApiProblemDetails.Create(httpContext, "Idempotency conflict", exception.Message,
+            StatusCodes.Status409Conflict, "idempotency_conflict");
+    }
+    if (report is not null && key is not null)
+        httpContext.Response.Headers["Idempotency-Replayed"] = report.IsReplay ? "true" : "false";
     return report is null
         ? ApiProblemDetails.Create(
             httpContext,

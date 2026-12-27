@@ -4,6 +4,15 @@ import { acknowledgeCurrentNotice } from "./notices";
 const apiURL = process.env.PLAYWRIGHT_API_URL ?? "http://127.0.0.1:5063";
 const tenantId = "11111111-1111-1111-1111-111111111111";
 
+const admin = {
+  "X-Gccs-Dev-Auth": "true",
+  "X-Gccs-Dev-Tenant": tenantId,
+  "X-Gccs-Tenant": tenantId,
+  "X-Gccs-Dev-User": "22222222-2222-2222-2222-222222222222",
+  "X-Gccs-Dev-Email": "alpha.tenantadmin@gccs.local",
+  "X-Gccs-Dev-Role": "Admin"
+};
+
 const readOnlyPersonas = [
   {
     role: "Auditor",
@@ -129,14 +138,6 @@ for (const persona of readOnlyPersonas) {
 }
 
 test("report history sees a second session's snapshot without creating another report", async ({ page, request }) => {
-  const admin = {
-    "X-Gccs-Dev-Auth": "true",
-    "X-Gccs-Dev-Tenant": tenantId,
-    "X-Gccs-Tenant": tenantId,
-    "X-Gccs-Dev-User": "22222222-2222-2222-2222-222222222222",
-    "X-Gccs-Dev-Email": "alpha.tenantadmin@gccs.local",
-    "X-Gccs-Dev-Role": "Admin"
-  };
   await acknowledgeCurrentNotice(request, apiURL, admin, "ReportGeneration");
   await page.addInitScript(({ tenantId, viewer }) => {
     localStorage.setItem("gccs.selectedTenantId", tenantId);
@@ -168,4 +169,55 @@ test("report history sees a second session's snapshot without creating another r
   await page.getByRole("button", { name: "Refresh history" }).click();
   await expect(page.getByLabel("Generated report detail")).toContainText(created.id);
   expect(writes).toEqual([]);
+});
+
+test("CMMC retries after a lost response and parallel sends reuse one snapshot per operation", async ({ page, request }) => {
+  await acknowledgeCurrentNotice(request, apiURL, admin, "ReportGeneration");
+  const endpoint = `${apiURL}/api/reports/cmmc-readiness?assessmentId=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1`;
+  const key = crypto.randomUUID();
+  const send = () => request.post(endpoint, {
+    headers: { ...admin, "Idempotency-Key": key },
+    data: { classification: { classification: "Unclassified" } }
+  });
+  const concurrent = await Promise.all([send(), send(), send()]);
+  expect(concurrent.map(response => response.status())).toEqual([201, 201, 201]);
+  expect(concurrent.map(response => response.headers()["idempotency-replayed"]).sort()).toEqual(["false", "true", "true"]);
+  const reports = await Promise.all(concurrent.map(response => response.json()));
+  expect(new Set(reports.map(row => row.id)).size).toBe(1);
+
+  await page.addInitScript(headers => {
+    localStorage.setItem("gccs.selectedTenantId", headers["X-Gccs-Dev-Tenant"]);
+    localStorage.setItem("gccs.developmentRole", headers["X-Gccs-Dev-Role"]);
+    localStorage.setItem("gccs.developmentUserId", headers["X-Gccs-Dev-User"]);
+    localStorage.setItem("gccs.developmentUserEmail", headers["X-Gccs-Dev-Email"]);
+  }, admin);
+  await page.goto("/app#/reports");
+  await page.getByLabel("Workflow classification", { exact: true }).selectOption("Unclassified");
+  const button = page.getByRole("button", { name: "Generate readiness" });
+  const attempts: { key: string; id: string; replay: string }[] = [];
+  await page.route(endpoint, async route => {
+    const response = await route.fetch();
+    const report = await response.json();
+    attempts.push({
+      key: route.request().headers()["idempotency-key"], id: report.id,
+      replay: response.headers()["idempotency-replayed"]
+    });
+    // The server committed, but the first response never reaches the application.
+    if (attempts.length === 1) await route.abort("connectionreset");
+    else await route.fulfill({ response });
+  });
+  await button.click();
+  await expect(page.getByText("The API could not be reached.")).toBeVisible();
+  await button.click();
+  const detail = page.getByLabel("Generated report detail");
+  await expect(detail).toContainText(attempts[0].id);
+  expect(attempts[0].key).toBeTruthy();
+  expect(attempts[0].replay).toBe("false");
+  expect(attempts[1]).toEqual({ ...attempts[0], replay: "true" });
+  await button.click();
+  await expect(detail).not.toContainText(attempts[0].id);
+  expect(attempts).toHaveLength(3);
+  expect(attempts[2].key).not.toBe(attempts[0].key);
+  expect(attempts[2].id).not.toBe(attempts[0].id);
+  expect(attempts[2].replay).toBe("false");
 });

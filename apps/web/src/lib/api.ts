@@ -4124,10 +4124,12 @@ export async function generateComplianceStatusReport(
 export async function generateCmmcReadinessReport(
   assessmentId: string,
   classification: string,
+  idempotencyKey: string,
 ): Promise<ApiMutationResult<CmmcReadinessReport>> {
   return postJsonResult<CmmcReadinessReport>(
     `/api/reports/cmmc-readiness?assessmentId=${encodeURIComponent(assessmentId)}`,
     { classification: { classification } },
+    { "Idempotency-Key": idempotencyKey },
   );
 }
 

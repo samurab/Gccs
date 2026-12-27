@@ -3724,6 +3724,15 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: >
+            Send a new opaque key for each intended snapshot. Repeat the same key for network retries.
+            Keys are scoped to tenant and report type. Reuse with a different actor, assessment,
+            classification, evidence visibility or AI output returns a conflict.
+            Omitting the key creates a new snapshot on every successful request.
+          schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[\x21-\x2B\x2D-\x7E]+$' }
       description: >
         Generates a tenant-scoped CMMC readiness report snapshot for the selected
         assessment. Evidence links are included only when the caller also has
@@ -3736,11 +3745,17 @@ paths:
               $ref: "#/components/schemas/ClassifiedWorkflowRequest"
       responses:
         "201":
-          description: CMMC readiness report generated.
+          description: CMMC readiness report generated or replayed after current access checks.
+          headers:
+            Idempotency-Replayed:
+              description: Present for keyed requests. True when returning a previously created snapshot.
+              schema: { type: string, enum: ["true", "false"] }
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/CmmcReadinessReport"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":

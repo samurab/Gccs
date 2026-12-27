@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using Gccs.Application.Audit;
 using Gccs.Application.Ai;
 using Gccs.Application.Common;
@@ -18,7 +20,7 @@ public sealed class CmmcReadinessReportService(
         Guid actorUserId,
         bool includeEvidenceLinks,
         CancellationToken cancellationToken = default, ContentClassificationRequest? classification = null,
-        Guid? aiOutputId = null) =>
+        Guid? aiOutputId = null, string? idempotencyKey = null) =>
         transaction.ExecuteAsync(async transactionCancellationToken =>
     {
         await ClassifiedWorkflowValidation.ConfirmAsync(classificationPolicy, classification, TenantDataHandlingWorkflow.Report, actorUserId, transactionCancellationToken);
@@ -27,14 +29,25 @@ public sealed class CmmcReadinessReportService(
             actorUserId,
             transactionCancellationToken);
 
+        CmmcReportRequestIdentity? identity = null;
+        if (idempotencyKey is not null)
+        {
+            var input = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                assessmentId, actorUserId, includeEvidenceLinks, classification, aiOutputId
+            });
+            identity = new(idempotencyKey, Convert.ToHexString(SHA256.HashData(input)));
+        }
+
         var report = await repository.GenerateCmmcReadinessReportAsync(
             assessmentId,
             actorUserId,
             includeEvidenceLinks,
-            transactionCancellationToken, classification);
-        if (report is null)
+            transactionCancellationToken, classification, identity);
+        if (report is null || report.IsReplay)
         {
-            return null;
+            // A replay already committed its creation audit and any AI provenance link.
+            return report;
         }
 
         await auditEventWriter.WriteAsync(

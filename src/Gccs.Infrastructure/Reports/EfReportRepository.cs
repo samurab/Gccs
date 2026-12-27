@@ -735,8 +735,36 @@ public sealed class EfReportRepository(
         Guid assessmentId,
         Guid actorUserId,
         bool includeEvidenceLinks,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null)
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        CmmcReportRequestIdentity? identity = null)
     {
+        if (identity is not null)
+        {
+            // Hold the lock until report, creation audit and provenance commit together.
+            await AcquireReportLockAsync("cmmc-readiness", identity.Key, cancellationToken);
+            var existing = await dbContext.Reports.AsNoTracking()
+                .Include(report => report.CurrentClassification)
+                .SingleOrDefaultAsync(report => report.TenantId == tenantContext.TenantId &&
+                    report.Type == ReportType.CmmcReadiness && report.IdempotencyKey == identity.Key,
+                    cancellationToken);
+            if (existing is not null)
+            {
+                if (existing.GeneratedByUserId != actorUserId || existing.RequestFingerprint != identity.Fingerprint)
+                    throw new CmmcReportConflictException();
+
+                await EnsureReportUsableAsync(existing.Id, cancellationToken);
+                var stored = JsonSerializer.Deserialize<CmmcReadinessSnapshotDto>(existing.SnapshotJson, JsonOptions)
+                    ?? throw new InvalidOperationException("The stored CMMC readiness snapshot is invalid.");
+                // CMMC links live inside the snapshot, outside the evidence package join table.
+                var linkedIds = stored.EvidenceLinks.Select(link => link.EvidenceItemId).Distinct().ToArray();
+                var linked = await LoadReportableEvidenceAsync(linkedIds, actorUserId, cancellationToken);
+                if (linked.Count != linkedIds.Length)
+                    return null;
+                EnsureOutputClassification(classification, linked.Values);
+                return CmmcResult(existing, stored) with { IsReplay = true };
+            }
+        }
+
         var assessment = await dbContext.Assessments
             .AsNoTracking()
             .Include(candidate => candidate.Controls)
@@ -768,7 +796,8 @@ public sealed class EfReportRepository(
                 status?.Result ?? AssessmentResult.NotAssessed,
                 ReadGuidArray(status?.EvidenceItemIdsJson ?? "[]"));
         }).ToArray();
-        var reportEvidence = await LoadReportableEvidenceAsync(controlRows, actorUserId, cancellationToken);
+        var evidenceIds = controlRows.SelectMany(row => row.EvidenceItemIds).Distinct().ToArray();
+        var reportEvidence = await LoadReportableEvidenceAsync(evidenceIds, actorUserId, cancellationToken);
         EnsureOutputClassification(classification, reportEvidence.Values);
         var evidenceStatusByControl = BuildEvidenceStatusByControl(controlRows, reportEvidence);
         var progress = controlRows
@@ -903,6 +932,8 @@ public sealed class EfReportRepository(
             Id = Guid.NewGuid(),
             TenantId = tenantContext.TenantId,
             Type = ReportType.CmmcReadiness,
+            IdempotencyKey = identity?.Key,
+            RequestFingerprint = identity?.Fingerprint,
             Title = $"CMMC readiness report - {assessment.Name}",
             Status = ReportStatus.Complete,
             GeneratedAt = generatedAt,
@@ -916,17 +947,15 @@ public sealed class EfReportRepository(
         ApplyInitialClassification(entity, classification);
         dbContext.Reports.Add(entity);
         await dbContext.SaveChangesAsync(cancellationToken);
-        return new CmmcReadinessReportDto(
-            entity.Id,
-            entity.TenantId,
-            entity.Type,
-            entity.Status,
-            entity.Title,
-            entity.GeneratedAt,
-            entity.GeneratedByUserId,
-            snapshot,
-            entity.ExportHtml) { Classification = ClassificationMetadata.Read(entity.CurrentClassification ?? (IClassifiedContentEntity)entity) };
+        return CmmcResult(entity, snapshot);
     }
+
+    private static CmmcReadinessReportDto CmmcResult(ReportEntity entity, CmmcReadinessSnapshotDto snapshot) =>
+        new(entity.Id, entity.TenantId, entity.Type, entity.Status, entity.Title,
+            snapshot.GeneratedAt, entity.GeneratedByUserId, snapshot, entity.ExportHtml)
+        {
+            Classification = ClassificationMetadata.Read(entity.CurrentClassification ?? (IClassifiedContentEntity)entity)
+        };
 
     public async Task<SprsReadinessReportDto> SaveSprsReadinessReportAsync(
         SprsReadinessSnapshotDto snapshot,
@@ -984,9 +1013,12 @@ public sealed class EfReportRepository(
         };
     }
 
-    public async Task AcquireSprsReadinessIdempotencyLockAsync(
+    public Task AcquireSprsReadinessIdempotencyLockAsync(
         string idempotencyKey,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        AcquireReportLockAsync("sprs-readiness", idempotencyKey, cancellationToken);
+
+    private async Task AcquireReportLockAsync(string operation, string idempotencyKey, CancellationToken cancellationToken)
     {
         if (!string.Equals(
                 dbContext.Database.ProviderName,
@@ -996,7 +1028,7 @@ public sealed class EfReportRepository(
             return;
         }
 
-        var lockScope = $"{tenantContext.TenantId:N}:sprs-readiness:{idempotencyKey}";
+        var lockScope = $"{tenantContext.TenantId:N}:{operation}:{idempotencyKey}";
         await dbContext.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({lockScope}, 0))",
             cancellationToken);
@@ -1287,14 +1319,10 @@ public sealed class EfReportRepository(
     }
 
     private async Task<IReadOnlyDictionary<Guid, EvidenceItemEntity>> LoadReportableEvidenceAsync(
-        IEnumerable<CmmcControlReportRow> controlRows,
+        Guid[] evidenceIds,
         Guid actorUserId,
         CancellationToken cancellationToken)
     {
-        var evidenceIds = controlRows
-            .SelectMany(row => row.EvidenceItemIds)
-            .Distinct()
-            .ToArray();
         if (evidenceIds.Length == 0)
         {
             return new Dictionary<Guid, EvidenceItemEntity>();
