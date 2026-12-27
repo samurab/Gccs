@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { acknowledgeCurrentNotice } from "./notices";
 
 const apiURL = process.env.PLAYWRIGHT_API_URL ?? "http://127.0.0.1:5063";
@@ -163,8 +163,9 @@ test("report history sees a second session's snapshot without creating another r
   await page.clock.fastForward(31_000);
   const history = await (await refreshed).json();
   expect(history[0].id).toBe(created.id);
-  await expect(page.getByTestId("report-card")).toHaveCount(history.length);
-  await page.getByTestId("report-card").first().click();
+  const cards = page.getByRole("heading", { name: "Recent generated reports" }).locator("..").getByTestId("report-card");
+  await expect(cards).toHaveCount(history.length);
+  await cards.first().click();
   await expect(page.getByLabel("Generated report detail")).toContainText(created.id);
   await page.getByRole("button", { name: "Refresh history" }).click();
   await expect(page.getByLabel("Generated report detail")).toContainText(created.id);
@@ -185,6 +186,21 @@ test("CMMC retries after a lost response and parallel sends reuse one snapshot p
   const reports = await Promise.all(concurrent.map(response => response.json()));
   expect(new Set(reports.map(row => row.id)).size).toBe(1);
 
+  await exerciseLostResponse(page, endpoint, "Generate readiness");
+});
+
+for (const [route, label] of [
+  ["compliance-status", "Generate status"],
+  ["subcontractor-compliance", "Generate supplier report"],
+  ["evidence-packages", "Generate package"]
+]) {
+  test(route + " recovers the same snapshot after a lost response", async ({ page, request }) => {
+    await acknowledgeCurrentNotice(request, apiURL, admin, "ReportGeneration");
+    await exerciseLostResponse(page, apiURL + "/api/reports/" + route, label);
+  });
+}
+
+async function exerciseLostResponse(page: Page, endpoint: string, label: string) {
   await page.addInitScript(headers => {
     localStorage.setItem("gccs.selectedTenantId", headers["X-Gccs-Dev-Tenant"]);
     localStorage.setItem("gccs.developmentRole", headers["X-Gccs-Dev-Role"]);
@@ -193,7 +209,11 @@ test("CMMC retries after a lost response and parallel sends reuse one snapshot p
   }, admin);
   await page.goto("/app#/reports");
   await page.getByLabel("Workflow classification", { exact: true }).selectOption("Unclassified");
-  const button = page.getByRole("button", { name: "Generate readiness" });
+  if (label === "Generate package") {
+    const controls = page.getByRole("combobox", { name: "Control ID", exact: true });
+    await controls.selectOption({ index: 1 });
+  }
+  const button = page.getByRole("button", { name: label, exact: true });
   const attempts: { key: string; id: string; replay: string }[] = [];
   await page.route(endpoint, async route => {
     const response = await route.fetch();
@@ -206,7 +226,7 @@ test("CMMC retries after a lost response and parallel sends reuse one snapshot p
     if (attempts.length === 1) await route.abort("connectionreset");
     else await route.fulfill({ response });
   });
-  await button.click();
+  await button.dblclick();
   await expect(page.getByText("The API could not be reached.")).toBeVisible();
   await button.click();
   const detail = page.getByLabel("Generated report detail");
@@ -220,4 +240,4 @@ test("CMMC retries after a lost response and parallel sends reuse one snapshot p
   expect(attempts[2].key).not.toBe(attempts[0].key);
   expect(attempts[2].id).not.toBe(attempts[0].id);
   expect(attempts[2].replay).toBe("false");
-});
+}

@@ -24,8 +24,11 @@ public sealed record EvidencePackageReportDto(
     DateTimeOffset GeneratedAt,
     Guid GeneratedByUserId,
     EvidencePackageManifestDto Manifest,
-    string ExportHtml)
+    string ExportHtml) : IReplayableReport
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsReplay { get; init; }
+
     public Gccs.Application.Common.ContentClassificationDto? Classification { get; init; }
     public string Disclaimer => ReportArtifactLanguage.WorkflowGuidanceDisclaimer;
 }

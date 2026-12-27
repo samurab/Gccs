@@ -282,9 +282,43 @@ public sealed class ReportPostgresTransactionTests : IClassFixture<WebApplicatio
                     .Order()
                     .ToArray());
 
+            // Recover the committed report when the caller no longer has either response.
+            using var retry = CreateSprsRequest(assessmentId, tenantId, actorUserId, idempotencyKey);
+            using var recovered = await firstClient.SendAsync(retry);
+            Assert.Equal("true", recovered.Headers.GetValues("Idempotency-Replayed").Single());
+            Assert.Equal(firstResponse.Headers.Location, recovered.Headers.Location);
+
+            var reportId = firstJson.GetProperty("id").GetGuid();
+            async Task<Uri?> QueuePdf(HttpClient client)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/reports/{reportId}/exports/pdf");
+                request.Headers.Add("X-Gccs-Dev-Auth", "true");
+                request.Headers.Add("X-Gccs-Dev-Tenant", tenantId.ToString());
+                request.Headers.Add("X-Gccs-Dev-User", actorUserId.ToString());
+                request.Headers.Add("X-Gccs-Dev-Permissions", Permission.ExportReports.ToString());
+                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+                Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+                return response.Headers.Location;
+            }
+
+            var jobs = await Task.WhenAll(QueuePdf(firstClient), QueuePdf(secondClient));
+            Assert.NotNull(jobs[0]);
+            Assert.Equal(jobs[0], jobs[1]);
+            Assert.Equal(jobs[0], await QueuePdf(secondClient));
+
             await using var verificationScope = factory.Services.CreateAsyncScope();
             var db = verificationScope.ServiceProvider.GetRequiredService<GccsDbContext>();
             Assert.Single(await db.Reports.Where(row => row.TenantId == tenantId).ToArrayAsync());
+            var export = await db.ReportExports.SingleAsync(row => row.TenantId == tenantId);
+            Assert.Equal(reportId, export.ReportId);
+            Assert.Equal(1, await db.AuditLogEntries.CountAsync(row => row.TenantId == tenantId &&
+                row.EntityType == "ReportExport" && row.Action == AuditAction.Created));
+            var services = verificationScope.ServiceProvider;
+            services.GetRequiredService<HttpTenantContext>().InitializeBackground(tenantId, actorUserId, "owner@example.test");
+            var artifact = await services.GetRequiredService<IReportRepository>().GetReportArtifactAsync(reportId);
+            Assert.NotNull(artifact);
+            var pdf = services.GetRequiredService<IReportPdfRenderer>().Render(artifact);
+            Assert.True(pdf.Content.AsSpan().StartsWith("%PDF"u8));
             Assert.Single(await db.SprsScoreCalculations.Where(row => row.TenantId == tenantId).ToArrayAsync());
             Assert.Equal(2, await db.AuditLogEntries.CountAsync(row =>
                 row.TenantId == tenantId &&
@@ -295,6 +329,7 @@ public sealed class ReportPostgresTransactionTests : IClassFixture<WebApplicatio
             await using var cleanupScope = factory.Services.CreateAsyncScope();
             var db = cleanupScope.ServiceProvider.GetRequiredService<GccsDbContext>();
             await db.ContentClassificationHistory.Where(row => row.TenantId == tenantId).ExecuteDeleteAsync();
+            await db.ReportExports.Where(row => row.TenantId == tenantId).ExecuteDeleteAsync();
             await db.Reports.Where(row => row.TenantId == tenantId).ExecuteDeleteAsync();
             await db.SprsScoreCalculationNotes.Where(row => row.TenantId == tenantId).ExecuteDeleteAsync();
             await db.SprsScoreCalculations.Where(row => row.TenantId == tenantId).ExecuteDeleteAsync();

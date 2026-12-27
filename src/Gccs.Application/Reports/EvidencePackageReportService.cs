@@ -17,7 +17,8 @@ public sealed class EvidencePackageReportService(
         EvidencePackageGenerateRequest request,
         Guid actorUserId,
         bool includeDraftOrRejectedEvidence,
-        CancellationToken cancellationToken = default, ContentClassificationRequest? classification = null) =>
+        CancellationToken cancellationToken = default, ContentClassificationRequest? classification = null,
+        string? idempotencyKey = null) =>
         transaction.ExecuteAsync(async transactionCancellationToken =>
     {
         await ClassifiedWorkflowValidation.ConfirmAsync(classificationPolicy, classification, TenantDataHandlingWorkflow.Report, actorUserId, transactionCancellationToken);
@@ -26,11 +27,14 @@ public sealed class EvidencePackageReportService(
             actorUserId,
             transactionCancellationToken);
 
+        var identity = ReportRequestIdentity.From(idempotencyKey, new { request, actorUserId, includeDraftOrRejectedEvidence, classification });
         var report = await repository.GenerateEvidencePackageAsync(
             request,
             actorUserId,
             includeDraftOrRejectedEvidence,
-            transactionCancellationToken, classification);
+            transactionCancellationToken, classification, identity);
+        if (report.IsReplay) return report;
+
         await auditEventWriter.WriteAsync(
             report.TenantId,
             actorUserId,

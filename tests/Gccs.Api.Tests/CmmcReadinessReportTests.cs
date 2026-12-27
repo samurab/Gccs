@@ -106,6 +106,64 @@ public sealed class CmmcReadinessReportTests : IClassFixture<WebApplicationFacto
             audit.EntityType == "Report" && audit.Action == AuditAction.Created && audit.MetadataJson.Contains("CmmcReadiness", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("compliance-status")]
+    [InlineData("subcontractor-compliance")]
+    [InlineData("labor-compliance")]
+    [InlineData("evidence-packages")]
+    public async Task Other_report_retries_preserve_one_snapshot_and_recheck_access(string route)
+    {
+        var ids = StoryIds.ForCase(route);
+        await using var factory = CreateFactory($"retry-{route}", db =>
+        {
+            SeedScenario(db, ids);
+            db.Set<EvidenceControlEntity>().Add(new EvidenceControlEntity
+                { EvidenceItemId = ids.EvidenceItemId, ControlId = "AC.L1-3.1.1" });
+        });
+        using var client = factory.CreateClient();
+        var actor = Guid.NewGuid();
+        async Task<HttpResponseMessage> Send(Guid user, string key = "retry", Permission permission = Permission.ManageReports,
+            string classification = "Unclassified")
+        {
+            using var request = CreateRequest(HttpMethod.Post, $"/api/reports/{route}",
+                new { classification = new { classification }, controlIds = new[] { "AC.L1-3.1.1" }, title = "Synthetic" },
+                ids.TenantId, permission);
+            request.Headers.Remove("X-Gccs-Dev-User");
+            request.Headers.Add("X-Gccs-Dev-User", user.ToString());
+            request.Headers.Add("Idempotency-Key", key);
+            return await client.SendAsync(request);
+        }
+
+        using var created = await Send(actor);
+        using var replay = await Send(actor);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, replay.StatusCode);
+        Assert.Equal(created.Headers.Location, replay.Headers.Location);
+        Assert.Equal("false", created.Headers.GetValues("Idempotency-Replayed").Single());
+        Assert.Equal("true", replay.Headers.GetValues("Idempotency-Replayed").Single());
+        Assert.Equal(await created.Content.ReadAsStringAsync(), await replay.Content.ReadAsStringAsync());
+        using var other = await Send(Guid.NewGuid());
+        using var changed = await Send(actor, classification: "Fci");
+        using var invalid = await Send(actor, "a,b");
+        using var denied = await Send(actor, permission: Permission.ViewReports);
+        Assert.Equal(HttpStatusCode.Conflict, other.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, changed.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        if (route == "evidence-packages")
+        {
+            var evidence = await db.EvidenceItems.SingleAsync(item => item.Id == ids.EvidenceItemId);
+            evidence.Classification = ContentClassification.Fci;
+            await db.SaveChangesAsync();
+            using var downgraded = await Send(actor);
+            Assert.Equal(HttpStatusCode.BadRequest, downgraded.StatusCode);
+        }
+        Assert.Single(await db.Reports.Where(x => x.TenantId == ids.TenantId).ToArrayAsync());
+        Assert.Single(await db.AuditLogEntries.Where(x => x.EntityType == "Report" && x.Action == AuditAction.Created).ToArrayAsync());
+    }
+
     [Fact]
     public async Task Keyed_retry_requires_same_actor_inputs_and_current_permissions_without_additional_writes()
     {
@@ -269,6 +327,9 @@ public sealed class CmmcReadinessReportTests : IClassFixture<WebApplicationFacto
                 services.AddAcknowledgedNoticeFixture();
                 services.AddDbContext<GccsDbContext>(options => options.UseInMemoryDatabase(databaseName));
                 services.AddScoped<CmmcReadinessReportService>();
+                services.AddScoped<EfReportRepository>();
+                services.AddScoped<Gccs.Application.Labor.ILaborComplianceReportRepository,
+                    Gccs.Infrastructure.Labor.EfLaborComplianceReportRepository>();
                 services.AddScoped<IReportRepository, EfReportRepository>();
                 services.AddScoped<IAuditEventWriter, EfAuditEventWriter>();
 

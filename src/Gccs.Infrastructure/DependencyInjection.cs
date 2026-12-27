@@ -146,8 +146,6 @@ public static class DependencyInjection
             provider.GetRequiredService<GccsDbContext>(), provider.GetRequiredService<ICurrentTenantContext>()));
         services.AddScoped<ILaborClassificationRepository>(provider => new EfLaborClassificationRepository(
             provider.GetRequiredService<GccsDbContext>(), provider.GetRequiredService<ICurrentTenantContext>()));
-        services.AddScoped<ILaborComplianceReportRepository>(provider => new EfLaborComplianceReportRepository(
-            provider.GetRequiredService<GccsDbContext>(), provider.GetRequiredService<ICurrentTenantContext>()));
         services.AddSingleton<IAiRetrievalSourceRepository, InMemoryAiRetrievalSourceRepository>();
         services.AddSingleton<IGuardedAssistantRepository, InMemoryGuardedAssistantRepository>();
         services.AddSingleton<IExternalPortalAccessRepository, InMemoryExternalPortalAccessRepository>();
@@ -439,7 +437,9 @@ public static class DependencyInjection
             services.AddScoped<IDemoAppointmentRepository, EfDemoAppointmentRepository>();
             services.AddScoped<IDemoFollowUpRepository, EfDemoFollowUpRepository>();
             services.AddScoped<DemoRequestDeliveryService>();
-            services.AddScoped<IReportRepository, EfReportRepository>();
+            services.AddScoped<EfReportRepository>();
+            services.AddScoped<IReportRepository>(provider => provider.GetRequiredService<EfReportRepository>());
+            services.AddScoped<ILaborComplianceReportRepository, EfLaborComplianceReportRepository>();
             services.AddScoped<IReportExportRepository, EfReportExportRepository>();
             services.AddScoped<ISimpleReportExportRepository, EfSimpleReportExportRepository>();
             services.AddScoped<IContractObligationMatrixRepository, EfContractObligationMatrixRepository>();

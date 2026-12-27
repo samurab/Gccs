@@ -105,6 +105,7 @@ import {
   getEvidencePackage,
   getRecentReports,
   getReportArtifact,
+  type ApiMutationResult,
   getReportExport,
   getCompanyProfile,
   getCmmcAssessments,
@@ -792,8 +793,7 @@ export function App() {
   const [subcontractorDetailMessage, setSubcontractorDetailMessage] = useState("");
   const [reportStatus, setReportStatus] = useState<"idle" | "loading" | "ready" | "failed">("idle");
   const [reportMessage, setReportMessage] = useState("");
-  const pendingCmmcReportRequest = useRef<{ fingerprint: string; key: string } | null>(null);
-  const pendingSprsReportRequest = useRef<{ fingerprint: string; idempotencyKey: string ;} | null>(null);
+  const pendingReports = useRef(new Map<string, { fingerprint: string; key: string }>());
   const [notificationPreferenceStatus, setNotificationPreferenceStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [notificationPreferenceMessage, setNotificationPreferenceMessage] = useState("");
   const [tenantModeStatus, setTenantModeStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
@@ -2463,11 +2463,27 @@ export function App() {
     setNotificationPreferenceMessage(result.error ?? "Due-date reminder run could not be completed.");
   }
 
+  // Keep a failed operation available for a same-input retry in this tab.
+  async function requestReport<T>(
+    kind: string,
+    inputs: unknown,
+    send: (key: string) => Promise<ApiMutationResult<T>>
+  ) {
+    const fingerprint = JSON.stringify([access.tenantId, access.userId, workflowClassification, inputs]);
+    const previous = pendingReports.current.get(kind);
+    const pending = previous?.fingerprint === fingerprint ? previous : { fingerprint, key: crypto.randomUUID() };
+    pendingReports.current.set(kind, pending);
+    const result = await send(pending.key);
+    if (result.data && pendingReports.current.get(kind) === pending) pendingReports.current.delete(kind);
+    return result;
+  }
+
   async function handleComplianceReportGenerate() {
     if (!workflowClassification) { setReportMessage("Select a workflow classification before report generation."); return; }
     setReportStatus("loading");
     setReportMessage("");
-    const result = await generateComplianceStatusReport(workflowClassification);
+    const result = await requestReport("status", null, key =>
+      generateComplianceStatusReport(workflowClassification, key));
     handleGeneratedReportResult(result.data, result.error, "Compliance status report generated.");
   }
 
@@ -2475,14 +2491,8 @@ export function App() {
     if (!workflowClassification) { setReportMessage("Select a workflow classification before report generation."); return; }
     setReportStatus("loading");
     setReportMessage("");
-    // Keep the same operation key if a response was lost after the server committed.
-    const fingerprint = JSON.stringify([access.tenantId, access.userId, assessmentId, workflowClassification]);
-    const pending = pendingCmmcReportRequest.current?.fingerprint === fingerprint
-      ? pendingCmmcReportRequest.current
-      : { fingerprint, key: crypto.randomUUID() };
-    pendingCmmcReportRequest.current = pending;
-    const result = await generateCmmcReadinessReport(assessmentId, workflowClassification, pending.key);
-    if (result.data && pendingCmmcReportRequest.current === pending) pendingCmmcReportRequest.current = null;
+    const result = await requestReport("cmmc", assessmentId, key =>
+      generateCmmcReadinessReport(assessmentId, workflowClassification, key));
     handleGeneratedReportResult(result.data, result.error, "CMMC readiness report generated.");
   }
 
@@ -2502,18 +2512,8 @@ export function App() {
       leadershipReviewStatus,
       conditionalDeductionSelections
     };
-    const fingerprint = JSON.stringify({ assessmentId, request, classification: workflowClassification });
-    const pendingRequest = pendingSprsReportRequest.current?.fingerprint === fingerprint
-      ? pendingSprsReportRequest.current
-      : { fingerprint, idempotencyKey: crypto.randomUUID() };
-    pendingSprsReportRequest.current = pendingRequest;
-    const result = await generateSprsReadinessReport(
-      assessmentId,
-      request,
-      workflowClassification,
-      pendingRequest.idempotencyKey
-    );
-    if (result.data) pendingSprsReportRequest.current = null;
+    const result = await requestReport("sprs", [assessmentId, request], key =>
+      generateSprsReadinessReport(assessmentId, request, workflowClassification, key));
     handleGeneratedReportResult(result.data, result.error, "Draft SPRS readiness report generated. No score was submitted to SPRS.");
   }
 
@@ -2521,7 +2521,8 @@ export function App() {
     if (!workflowClassification) { setReportMessage("Select a workflow classification before report generation."); return; }
     setReportStatus("loading");
     setReportMessage("");
-    const result = await generateSubcontractorComplianceReport(workflowClassification, contractId);
+    const result = await requestReport("supplier", contractId, key =>
+      generateSubcontractorComplianceReport(workflowClassification, contractId, key));
     handleGeneratedReportResult(result.data, result.error, "Subcontractor compliance report generated.");
   }
 
@@ -2529,10 +2530,11 @@ export function App() {
     if (!workflowClassification) { setReportMessage("Select a workflow classification before report generation."); return; }
     setReportStatus("loading");
     setReportMessage("");
-    const result = await generateEvidencePackage(request, workflowClassification);
+    const result = await requestReport("package", request, key =>
+      generateEvidencePackage(request, workflowClassification, key));
 
     if (result.data) {
-      setGeneratedReports((currentReports) => [result.data!, ...currentReports]);
+      setGeneratedReports((currentReports) => [result.data!, ...currentReports.filter(item => item.id !== result.data!.id)]);
       setSelectedReport(result.data);
       setReportDetailStatus("ready");
       setReportDetailMessage("");

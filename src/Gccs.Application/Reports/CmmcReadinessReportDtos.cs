@@ -18,7 +18,7 @@ public sealed record CmmcReadinessReportDto(
     DateTimeOffset GeneratedAt,
     Guid GeneratedByUserId,
     CmmcReadinessSnapshotDto Snapshot,
-    string ExportHtml)
+    string ExportHtml) : IReplayableReport
 {
     public Gccs.Application.Common.ContentClassificationDto? Classification { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]

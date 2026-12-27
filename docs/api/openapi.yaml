@@ -3518,6 +3518,8 @@ paths:
         contracts, CMMC controls, or subcontractors. Approved evidence is
         included by default; draft and rejected evidence require an explicit
         request and evidence approval permission.
+      parameters:
+        - $ref: "#/components/parameters/ReportOperationKey"
       requestBody:
         required: true
         content:
@@ -3526,6 +3528,8 @@ paths:
               $ref: "#/components/schemas/EvidencePackageGenerateRequest"
       responses:
         "201":
+          headers:
+            Idempotency-Replayed: { $ref: "#/components/headers/ReportReplay" }
           description: Evidence package generated.
           content:
             application/json:
@@ -3533,6 +3537,7 @@ paths:
                 $ref: "#/components/schemas/EvidencePackageReport"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409": { $ref: "#/components/responses/Conflict" }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3693,6 +3698,8 @@ paths:
         - Reports
       summary: Generate a compliance status report
       operationId: generateComplianceStatusReport
+      parameters:
+        - $ref: "#/components/parameters/ReportOperationKey"
       requestBody:
         required: true
         content:
@@ -3701,11 +3708,15 @@ paths:
               $ref: "#/components/schemas/ClassifiedWorkflowRequest"
       responses:
         "201":
+          headers:
+            Idempotency-Replayed: { $ref: "#/components/headers/ReportReplay" }
           description: Compliance status report generated.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ComplianceStatusReport"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3776,7 +3787,7 @@ paths:
         - name: Idempotency-Key
           in: header
           required: true
-          description: Tenant-scoped operation key. Reusing it with the same request replays the original immutable report; different input returns a conflict.
+          description: Tenant-scoped operation key. The same actor and inputs replay the original report after current policy checks. A different actor or input returns a conflict.
           schema: { type: string, minLength: 1, maxLength: 128 }
       description: >
         Generates and persists a tenant-scoped leadership review snapshot. FeDril
@@ -3810,6 +3821,7 @@ paths:
       summary: Generate a subcontractor compliance report
       operationId: generateSubcontractorComplianceReport
       parameters:
+        - $ref: "#/components/parameters/ReportOperationKey"
         - name: contractId
           in: query
           required: false
@@ -3828,15 +3840,69 @@ paths:
               $ref: "#/components/schemas/ClassifiedWorkflowRequest"
       responses:
         "201":
+          headers:
+            Idempotency-Replayed: { $ref: "#/components/headers/ReportReplay" }
           description: Subcontractor compliance report generated.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/SubcontractorComplianceReport"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+
+  /api/reports/labor-compliance:
+    post:
+      tags: [Reports]
+      summary: Generate a labor compliance workflow report
+      operationId: generateLaborComplianceReport
+      description: The retry key also binds the current sensitive employee data visibility.
+      parameters:
+        - $ref: "#/components/parameters/ReportOperationKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [classification]
+              properties:
+                classification: { $ref: "#/components/schemas/ContentClassificationRequest" }
+                aiOutputId: { type: [string, "null"], format: uuid }
+                contractId: { type: [string, "null"], format: uuid }
+                reviewerNotes: { type: [string, "null"], maxLength: 2000 }
+                filters:
+                  type: [object, "null"]
+                  properties:
+                    contractId: { type: [string, "null"], format: uuid }
+                    employeeId: { type: [string, "null"], format: uuid }
+                    laborCategoryId: { type: [string, "null"], format: uuid }
+                    location: { type: [string, "null"], maxLength: 240 }
+                    status: { type: [string, "null"] }
+                    dueFrom: { type: [string, "null"], format: date }
+                    dueTo: { type: [string, "null"], format: date }
+                    missingEvidenceOnly: { type: boolean }
+                    asOfDate: { type: [string, "null"], format: date }
+      responses:
+        "201":
+          headers:
+            Idempotency-Replayed: { $ref: "#/components/headers/ReportReplay" }
+          description: Labor compliance report generated or replayed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  snapshot: { type: object }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/reports/{reportId}:
     parameters:
@@ -4646,7 +4712,21 @@ components:
       bearerFormat: JWT
       description: Tenant-scoped user access token. MVP implementation may use local development auth before SSO/MFA is enabled.
 
+  headers:
+    ReportReplay:
+      description: Present for keyed requests. True when the original report is returned.
+      schema: { type: string, enum: ["true", "false"] }
   parameters:
+    ReportOperationKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: >
+        Send an opaque key per intended snapshot. Retry the same request as the same user
+        with that key to recover the result after response loss. Scope is tenant and report type.
+        A changed actor or changed inputs conflict. Current authorization and data policy apply.
+        Omitting the key creates a new report on every successful request.
+      schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[\x21-\x2B\x2D-\x7E]+$' }
     ExternalReferenceId:
       name: internalId
       in: path

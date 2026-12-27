@@ -4114,10 +4114,12 @@ export async function getEvidencePackage(
 
 export async function generateComplianceStatusReport(
   classification: string,
+  idempotencyKey: string,
 ): Promise<ApiMutationResult<ComplianceStatusReport>> {
   return postJsonResult<ComplianceStatusReport>(
     "/api/reports/compliance-status",
     { classification: { classification } },
+    { "Idempotency-Key": idempotencyKey },
   );
 }
 
@@ -4148,7 +4150,8 @@ export async function generateSprsReadinessReport(
 
 export async function generateSubcontractorComplianceReport(
   classification: string,
-  contractId?: string,
+  contractId: string | undefined,
+  idempotencyKey: string,
 ): Promise<ApiMutationResult<SubcontractorComplianceReport>> {
   const query = contractId
     ? `?contractId=${encodeURIComponent(contractId)}`
@@ -4156,16 +4159,19 @@ export async function generateSubcontractorComplianceReport(
   return postJsonResult<SubcontractorComplianceReport>(
     `/api/reports/subcontractor-compliance${query}`,
     { classification: { classification } },
+    { "Idempotency-Key": idempotencyKey },
   );
 }
 
 export async function generateEvidencePackage(
   request: EvidencePackageGenerateRequest,
   classification: string,
+  idempotencyKey: string,
 ): Promise<ApiMutationResult<EvidencePackageReport>> {
   return postJsonResult<EvidencePackageReport>(
     "/api/reports/evidence-packages",
     { ...request, classification: { classification } },
+    { "Idempotency-Key": idempotencyKey },
   );
 }
 

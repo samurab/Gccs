@@ -304,8 +304,17 @@ public sealed class EfReportRepository(
         EvidencePackageGenerateRequest request,
         Guid actorUserId,
         bool includeDraftOrRejectedEvidence,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null)
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        ReportRequestIdentity? identity = null)
     {
+        var existing = await FindReplayAsync(ReportType.PrimeEvidencePackage, actorUserId, identity, cancellationToken, classification);
+        if (existing is not null)
+        {
+            var stored = JsonSerializer.Deserialize<EvidencePackageManifestDto>(existing.SnapshotJson, JsonOptions)
+                ?? throw new InvalidOperationException("The stored report snapshot is invalid.");
+            return ToDto(existing, stored) with { IsReplay = true };
+        }
+
         var generatedAt = DateTimeOffset.UtcNow;
         var obligationIds = NormalizeStrings(request.ObligationIds);
         var contractIds = NormalizeGuids(request.ContractIds);
@@ -380,6 +389,8 @@ public sealed class EfReportRepository(
             Id = Guid.NewGuid(),
             TenantId = tenantContext.TenantId,
             Type = ReportType.PrimeEvidencePackage,
+            IdempotencyKey = identity?.Key,
+            RequestFingerprint = identity?.Fingerprint,
             Title = title,
             Status = ReportStatus.Complete,
             GeneratedAt = generatedAt,
@@ -448,8 +459,17 @@ public sealed class EfReportRepository(
     public async Task<SubcontractorComplianceReportDto> GenerateSubcontractorComplianceReportAsync(
         Guid? contractId,
         Guid actorUserId,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null)
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        ReportRequestIdentity? identity = null)
     {
+        var existing = await FindReplayAsync(ReportType.SubcontractorCompliance, actorUserId, identity, cancellationToken);
+        if (existing is not null)
+        {
+            var stored = JsonSerializer.Deserialize<SubcontractorComplianceSnapshotDto>(existing.SnapshotJson, JsonOptions)
+                ?? throw new InvalidOperationException("The stored report snapshot is invalid.");
+            return ToDto(existing, stored) with { IsReplay = true };
+        }
+
         var generatedAt = DateTimeOffset.UtcNow;
         var today = DateOnly.FromDateTime(generatedAt.UtcDateTime);
         Guid[]? scopedSubcontractorIds = null;
@@ -556,6 +576,8 @@ public sealed class EfReportRepository(
             Id = Guid.NewGuid(),
             TenantId = tenantContext.TenantId,
             Type = ReportType.SubcontractorCompliance,
+            IdempotencyKey = identity?.Key,
+            RequestFingerprint = identity?.Fingerprint,
             Title = contractId.HasValue ? "Subcontractor compliance report - contract" : "Subcontractor compliance report",
             Status = ReportStatus.Complete,
             GeneratedAt = generatedAt,
@@ -578,8 +600,17 @@ public sealed class EfReportRepository(
 
     public async Task<ComplianceStatusReportDto> GenerateComplianceStatusReportAsync(
         Guid actorUserId,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null)
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        ReportRequestIdentity? identity = null)
     {
+        var existing = await FindReplayAsync(ReportType.ComplianceStatus, actorUserId, identity, cancellationToken);
+        if (existing is not null)
+        {
+            var stored = JsonSerializer.Deserialize<ComplianceStatusReportSnapshotDto>(existing.SnapshotJson, JsonOptions)
+                ?? throw new InvalidOperationException("The stored report snapshot is invalid.");
+            return ToDto(existing, stored) with { IsReplay = true };
+        }
+
         var generatedAt = DateTimeOffset.UtcNow;
         var today = DateOnly.FromDateTime(generatedAt.UtcDateTime);
 
@@ -682,6 +713,8 @@ public sealed class EfReportRepository(
             Id = Guid.NewGuid(),
             TenantId = tenantContext.TenantId,
             Type = ReportType.ComplianceStatus,
+            IdempotencyKey = identity?.Key,
+            RequestFingerprint = identity?.Fingerprint,
             Title = "Compliance status report",
             Status = ReportStatus.Complete,
             GeneratedAt = generatedAt,
@@ -1013,6 +1046,26 @@ public sealed class EfReportRepository(
         };
     }
 
+    internal async Task<ReportEntity?> FindReplayAsync(
+        ReportType type, Guid actorUserId, ReportRequestIdentity? identity, CancellationToken cancellationToken,
+        ContentClassificationRequest? packageClassification = null)
+    {
+        if (identity is null) return null;
+
+        // The application transaction holds this lock through creation, audit and provenance.
+        await AcquireReportLockAsync(type.ToString(), identity.Key, cancellationToken);
+        var existing = await dbContext.Reports.AsNoTracking()
+            .Include(report => report.CurrentClassification)
+            .SingleOrDefaultAsync(report => report.TenantId == tenantContext.TenantId &&
+                report.Type == type && report.IdempotencyKey == identity.Key, cancellationToken);
+        if (existing is null) return null;
+        if (existing.GeneratedByUserId != actorUserId || existing.RequestFingerprint != identity.Fingerprint)
+            throw new ReportRequestConflictException();
+
+        await EnsureReportUsableAsync(existing.Id, cancellationToken, packageClassification);
+        return existing;
+    }
+
     public Task AcquireSprsReadinessIdempotencyLockAsync(
         string idempotencyKey,
         CancellationToken cancellationToken = default) =>
@@ -1124,7 +1177,8 @@ public sealed class EfReportRepository(
             snapshot,
             entity.ExportHtml) { Classification = ClassificationMetadata.Read(entity.CurrentClassification ?? (IClassifiedContentEntity)entity) };
 
-    private async Task EnsureReportUsableAsync(Guid reportId, CancellationToken cancellationToken)
+    private async Task EnsureReportUsableAsync(Guid reportId, CancellationToken cancellationToken,
+        ContentClassificationRequest? packageClassification = null)
     {
         var report = await dbContext.Reports.AsNoTracking().Include(r => r.CurrentClassification).SingleAsync(
             r => r.Id == reportId && r.TenantId == tenantContext.TenantId, cancellationToken);
@@ -1138,6 +1192,7 @@ public sealed class EfReportRepository(
         var evidenceIds = dbContext.Set<ReportEvidenceEntity>().Where(link => link.ReportId == reportId).Select(link => link.EvidenceItemId);
         var evidence = await dbContext.EvidenceItems.AsNoTracking()
             .Where(item => item.TenantId == tenantContext.TenantId && evidenceIds.Contains(item.Id)).ToArrayAsync(cancellationToken);
+        EnsureOutputClassification(packageClassification, evidence);
         foreach (var item in evidence)
         {
             ContentClassificationPolicy.EnsureProcessable(item.Classification, "Report access");
