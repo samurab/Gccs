@@ -84,7 +84,7 @@ for (const persona of readOnlyPersonas) {
     expect((await reportDetailResponse.json()).id).toBe(firstReport.id);
 
     const recentReportsSection = page.getByRole("heading", { name: "Recent generated reports" }).locator("..");
-    await recentReportsSection.getByRole("button").first().click();
+    await recentReportsSection.getByTestId("report-card").first().click();
     const reportDetail = page.getByLabel("Generated report detail");
     await expect(reportDetail).toBeVisible();
     await expect(reportDetail).toContainText(firstReport.id);
@@ -127,3 +127,45 @@ for (const persona of readOnlyPersonas) {
     expect((await reportHistoryAfter.json()).length).toBe(initialReportCount);
   });
 }
+
+test("report history sees a second session's snapshot without creating another report", async ({ page, request }) => {
+  const admin = {
+    "X-Gccs-Dev-Auth": "true",
+    "X-Gccs-Dev-Tenant": tenantId,
+    "X-Gccs-Tenant": tenantId,
+    "X-Gccs-Dev-User": "22222222-2222-2222-2222-222222222222",
+    "X-Gccs-Dev-Email": "alpha.tenantadmin@gccs.local",
+    "X-Gccs-Dev-Role": "Admin"
+  };
+  await acknowledgeCurrentNotice(request, apiURL, admin, "ReportGeneration");
+  await page.addInitScript(({ tenantId, viewer }) => {
+    localStorage.setItem("gccs.selectedTenantId", tenantId);
+    localStorage.setItem("gccs.developmentRole", viewer.role);
+    localStorage.setItem("gccs.developmentUserId", viewer.userId);
+    localStorage.setItem("gccs.developmentUserEmail", viewer.email);
+  }, { tenantId, viewer: readOnlyPersonas[0] });
+  const writes: string[] = [];
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url().includes("/api/reports/")) writes.push(req.url());
+  });
+  await page.clock.install();
+  const readHistory = () => page.waitForResponse(response => response.url().includes("/api/reports/recent?"));
+  const initial = readHistory();
+  await page.goto("/app#/reports");
+  expect((await initial).status()).toBe(200);
+  const result = await request.post(`${apiURL}/api/reports/cmmc-readiness?assessmentId=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1`, {
+    headers: admin, data: { classification: { classification: "Unclassified" } }
+  });
+  expect(result.status()).toBe(201);
+  const created = await result.json();
+  const refreshed = readHistory();
+  await page.clock.fastForward(31_000);
+  const history = await (await refreshed).json();
+  expect(history[0].id).toBe(created.id);
+  await expect(page.getByTestId("report-card")).toHaveCount(history.length);
+  await page.getByTestId("report-card").first().click();
+  await expect(page.getByLabel("Generated report detail")).toContainText(created.id);
+  await page.getByRole("button", { name: "Refresh history" }).click();
+  await expect(page.getByLabel("Generated report detail")).toContainText(created.id);
+  expect(writes).toEqual([]);
+});

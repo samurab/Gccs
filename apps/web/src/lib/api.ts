@@ -4050,7 +4050,7 @@ export async function getApprovedEvidencePackages(): Promise<ApprovedEvidencePac
 }
 
 export async function getRecentReports(limit = 25): Promise<ReportHistoryItem[]> {
-  return getJson<ReportHistoryItem[]>(`/api/reports/recent?limit=${encodeURIComponent(limit)}`, []);
+  return getRequiredJson<ReportHistoryItem[]>(`/api/reports/recent?limit=${encodeURIComponent(limit)}`);
 }
 
 export async function getReportArtifact(reportId: string): Promise<ReportArtifactDetail> {

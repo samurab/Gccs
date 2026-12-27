@@ -258,6 +258,7 @@ type WorkspaceRoute =
 type LoadState = "loading" | "ready" | "error";
 type AccessLoadState = "loading" | "ready" | "error";
 type ReportArtifact = |ComplianceStatusReport | CmmcReadinessReport | SprsReadinessReport | SubcontractorComplianceReport | EvidencePackageReport;
+type ReportHistoryStatus = "loading" | "ready" | "failed" | "denied";
 type ReportDetailStatus = "idle" | "loading" | "ready" | "failed";
 
 const tenantModeUpdateTimeoutMs = 15000;
@@ -712,6 +713,9 @@ export function App() {
   const [workflowSelection, setWorkflowSelection] = useState({ context: "", value: "" });
   const [classificationRefresh, setClassificationRefresh] = useState(0);
   const [recentReports, setRecentReports] = useState<ReportHistoryItem[]>([]);
+  const historyRequest = useRef<symbol | null>(null);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
+  const [historyStatus, setHistoryStatus] = useState<ReportHistoryStatus>("loading");
   const [selectedReport, setSelectedReport] = useState<ReportArtifact | null>(null);
   const [reportDetailStatus, setReportDetailStatus] = useState<ReportDetailStatus>("idle");
   const [reportDetailMessage, setReportDetailMessage] = useState("");
@@ -1033,9 +1037,7 @@ export function App() {
         const nextSubcontractorEvidenceRequests = nextSubcontractors[0]
           ? await getSubcontractorEvidenceRequests(nextSubcontractors[0].id)
           : [];
-        const [nextApprovedEvidencePackages, nextRecentReports] = canLoadReports
-          ? await Promise.all([getApprovedEvidencePackages(), getRecentReports()])
-          : [[], []];
+        const nextApprovedEvidencePackages = canLoadReports ? await getApprovedEvidencePackages() : [];
         const nextContractClauses = nextContracts[0] ? await getContractClauses(nextContracts[0].id) : [];
         const nextContractDeliverables = nextContracts[0] ? await getContractDeliverables(nextContracts[0].id) : [];
         const nextContractDocuments = nextContracts[0] ? await getContractDocuments(nextContracts[0].id) : [];
@@ -1099,7 +1101,6 @@ export function App() {
           setSubcontractorEvidenceRequests(nextSubcontractorEvidenceRequests);
           setSubcontractorDetailStatus(canLoadSubcontractors ? "ready" : "idle");
           setApprovedEvidencePackages(nextApprovedEvidencePackages);
-          setRecentReports(nextRecentReports);
           setSelectedReport(null);
           setReportDetailStatus("idle");
           setReportDetailMessage("");
@@ -1171,6 +1172,54 @@ export function App() {
       isMounted = false;
     };
   }, [clauseCandidateReviewStatusFilter, workspaceInitialized]);
+
+  const historyEnabled = loadState === "ready" && activeRoute === "reports" &&
+    hasAnyPermission(access, ["ViewReports", "ManageReports"]);
+  useEffect(() => {
+    if (!historyEnabled || !access.tenantId || !access.userId) return;
+
+    async function refreshHistory() {
+      if (document.hidden) return;
+      const request = Symbol();
+      historyRequest.current = request;
+      try {
+        const rows = await getRecentReports();
+        if (request !== historyRequest.current) return;
+        if (rows.some(row => row.tenantId !== access.tenantId)) {
+          denyHistory();
+          return;
+        }
+        setRecentReports(rows);
+        setHistoryStatus("ready");
+      } catch (error) {
+        if (request !== historyRequest.current) return;
+        if (error instanceof Error && "status" in error && (error.status === 401 || error.status === 403)) {
+          denyHistory();
+          return;
+        }
+        setHistoryStatus(current => current === "denied" ? current : "failed");
+      }
+    }
+
+    function denyHistory() {
+      setHistoryStatus("denied");
+      setRecentReports([]);
+      setGeneratedReports([]);
+      setSelectedReport(null);
+      setReportDetailStatus("idle");
+    }
+
+    void refreshHistory();
+    window.addEventListener("focus", refreshHistory);
+    document.addEventListener("visibilitychange", refreshHistory);
+    const timer = window.setInterval(refreshHistory, 30_000);
+    return () => {
+      historyRequest.current = null;
+      window.removeEventListener("focus", refreshHistory);
+      document.removeEventListener("visibilitychange", refreshHistory);
+      window.clearInterval(timer);
+    };
+  }, [historyEnabled, access.tenantId, access.userId, historyRefresh]);
 
   const handleWorkspaceInitialized = useCallback(() => {
     setWorkspaceInitialized(true);
@@ -2174,6 +2223,7 @@ export function App() {
     if (item.entityType === "ContractDocument")
       setContractDocuments((current )=> current.map((d )=> d.id === item.id ? { ...d, classification: item.classification } : d));
     if (item.entityType === "Report") {
+      historyRequest.current = null;
       setRecentReports((current )=> current.map((r )=> r.id === item.id ? { ...r, classification: item.classification } : r));
       setApprovedEvidencePackages((current )=> current.map((r )=> r.reportId === item.id ? { ...r, classification: item.classification } : r));
     }
@@ -2494,6 +2544,9 @@ export function App() {
     successMessage: string
   ) {
     if (report) {
+      // An earlier history read cannot include this just-committed snapshot.
+      historyRequest.current = null;
+      setHistoryStatus(current => current === "loading" ? "ready" : current);
       setGeneratedReports((currentReports) => [report, ...currentReports]);
       setRecentReports((currentReports) => [
         reportHistoryItem(report),
@@ -2554,6 +2607,7 @@ export function App() {
       return false;
     }
 
+    historyRequest.current = null;
     const updatedReport = result.data;
     setSelectedReport(updatedReport);
     setGeneratedReports((reports) =>
@@ -2975,6 +3029,8 @@ export function App() {
               evidenceItems={evidenceItems}
               generatedReports={generatedReports}
               recentReports={recentReports}
+              historyStatus={historyStatus}
+              onRefreshHistory={() => setHistoryRefresh(current => current + 1)}
               message={reportMessage}
               obligationItems={obligationDashboardItems}
               reportDetailMessage={reportDetailMessage}
@@ -8091,6 +8147,8 @@ function ReportsView({
   evidenceItems,
   generatedReports,
   recentReports,
+  historyStatus,
+  onRefreshHistory,
   message,
   obligationItems,
   onApprovedEvidencePackageSelect,
@@ -8120,6 +8178,8 @@ function ReportsView({
   classificationConfirmed: boolean;
   generatedReports: ReportArtifact[];
   recentReports: ReportHistoryItem[];
+  historyStatus: ReportHistoryStatus;
+  onRefreshHistory: () => void;
   message: string;
   obligationItems: ContractObligationDashboardItem[];
   onApprovedEvidencePackageSelect: (reportId: string) => Promise<void>;
@@ -8144,10 +8204,11 @@ function ReportsView({
   status: "idle" | "loading" | "ready" | "failed";
   subcontractors: Subcontractor[];
 }) {
-  const generatedReportIds = new Set(generatedReports.map((report) => report.id));
+  // The server owns history and ordering. Locally generated snapshots only enrich matching cards.
+  const localReports = new Map(generatedReports.map(report => [report.id, report]));
   const visibleReports: Array<ReportArtifact | ReportHistoryItem> = [
-    ...generatedReports,
-    ...recentReports.filter((report) => !generatedReportIds.has(report.id))
+    ...generatedReports.filter(report => "manifest" in report),
+    ...recentReports.map(row => ({ ...localReports.get(row.id), ...row }))
   ];
   const [assessmentId, setAssessmentId] = useState(assessments[0]?.id ?? "");
   const selectedAssessment = assessments.find((assessment) => assessment.id === assessmentId);
@@ -8219,6 +8280,9 @@ function ReportsView({
             </section>
             <section className="evidence-metadata">
               <h3>CMMC readiness</h3>
+              <p className="report-generation-card__summary">
+                Generate readiness saves a new snapshot. Use Refresh history to see existing reports.
+              </p>
               <label>
                 <span>Assessment</span>
                 <select value={assessmentId} onChange={(event) => setAssessmentId(event.target.value)}>
@@ -8239,7 +8303,10 @@ function ReportsView({
                 <button
                   type="button"
                   disabled={!classificationConfirmed || !assessmentId || status === "loading"}
-                  onClick={() => void onCmmcReportGenerate(assessmentId)}
+                  onClick={event => {
+                    // A fast response can re-enable the button before the second click.
+                    if (event.detail <= 1) void onCmmcReportGenerate(assessmentId);
+                  }}
                 >
                   <ShieldCheck size={16} aria-hidden="true" />
                   <span>Generate readiness</span>
@@ -8446,7 +8513,13 @@ function ReportsView({
       <div className="report-action-grid report-library-grid">
         <section className="evidence-metadata">
           <h3>Recent generated reports</h3>
-          {visibleReports.length > 0 ? (
+          <button type="button" onClick={onRefreshHistory}>Refresh history</button>
+          {historyStatus === "failed" && (
+            <p role="alert">Could not refresh report history. Previously loaded reports may be out of date.</p>
+          )}
+          {historyStatus === "denied" ? (
+            <p role="alert">Report history is unavailable for this session.</p>
+          ) : visibleReports.length > 0 ? (
             <div className="evidence-list">
               {visibleReports.map((report) => (
                 <button
@@ -8469,9 +8542,11 @@ function ReportsView({
                 </button>
               ))}
             </div>
-          ) : (
+          ) : historyStatus === "loading" ? (
+            <LoadingState label="Loading report history" />
+          ) : historyStatus === "ready" ? (
             <EmptyState title="No reports have been generated yet" body="Use the report actions above to create persisted tenant-scoped snapshots." />
-          )}
+          ) : null}
         </section>
         <section className="evidence-metadata">
           <h3>Approved evidence packages</h3>
@@ -8507,7 +8582,7 @@ function ReportsView({
           {reportDetailMessage}
         </Alert>
       ) : null}
-      {reportDetailStatus === "ready" && selectedReport ? (
+      {historyStatus !== "denied" && reportDetailStatus === "ready" && selectedReport ? (
         <ReportDetailPanel
           canArchive={canArchiveReports && "snapshot" in selectedReport}
           canExport={canExportReports && "snapshot" in selectedReport}

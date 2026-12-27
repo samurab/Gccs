@@ -357,6 +357,16 @@ describe("FeDril API client", () => {
     );
   });
 
+  it("distinguishes failed report history reads from a successful empty list", async () => {
+    vi.stubEnv("DEV", true);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) })
+      .mockResolvedValueOnce({ ok: true, json: async () => [] });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(getRecentReports()).rejects.toMatchObject({ status: 503 });
+    await expect(getRecentReports()).resolves.toEqual([]);
+  });
+
   it("loads a persisted evidence package through the tenant-scoped report detail endpoint", async () => {
     vi.stubEnv("DEV", true);
     selectDevelopmentTestingContext(
