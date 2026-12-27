@@ -106,7 +106,7 @@ public sealed class EfExternalReferenceRepository(GccsDbContext db, ICurrentTena
             db.Entry(current).CurrentValues.SetValues(new
             {
                 value.State, value.Outcome, value.DueAt, value.PolicyBinding, value.Revision,
-                value.UpdatedAt, value.UpdatedBy
+                value.AssignedRequirements, value.AcceptedRequirements, value.UpdatedAt, value.UpdatedBy
             });
         }
 

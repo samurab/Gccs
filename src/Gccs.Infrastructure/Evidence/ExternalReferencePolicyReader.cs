@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Gccs.Application.Evidence;
 using Gccs.Application.NoCui;
+using Gccs.Domain.Evidence;
 using Gccs.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -16,7 +17,7 @@ public sealed class ExternalReferencePolicyReader(GccsDbContext database, TimePr
     private sealed record Settings(Guid TenantId, Guid ContractClauseId, string ObligationId, bool Enabled,
         string Mode, int Revision, DateTimeOffset ExpiresAt, string ApprovalId, string NoticeVersion,
         bool ManualTransferApproved, string? ProcedureId = null, string? Origin = null, string? Page = null,
-        string? ApprovedHost = null, string? ApprovedPage = null);
+        string? ApprovedHost = null, string? ApprovedPage = null, EvidenceRequirement[]? Requirements = null);
 
     private static readonly JsonSerializerOptions Strict = new(JsonSerializerDefaults.Web)
     {
@@ -40,7 +41,13 @@ public sealed class ExternalReferencePolicyReader(GccsDbContext database, TimePr
             SELECT to_regprocedure('gccs.external_reference_protections_ready()') IS NOT NULL AS "Value"
             """).SingleAsync(ct) ||
             !await database.Database.SqlQuery<bool>($"""
-            SELECT gccs.external_reference_protections_ready() AS "Value"
+            SELECT gccs.external_reference_protections_ready() AND EXISTS (
+                SELECT FROM pg_catalog.pg_trigger
+                WHERE tgrelid = 'gccs.external_references'::regclass
+                    AND tgname = 'guard_reference_requirements'
+                    AND tgfoid = to_regprocedure('gccs.guard_reference_requirements()')
+                    AND tgenabled IN ('O','A') AND NOT tgisinternal
+            ) AS "Value"
             """).SingleAsync(ct)) return null;
 
         var global = await database.Database.SqlQuery<Snapshot>($"""
@@ -88,7 +95,7 @@ public sealed class ExternalReferencePolicyReader(GccsDbContext database, TimePr
                 settings.TenantId != tenantId || settings.ContractClauseId != clause || settings.ObligationId != obligation ||
                 settings.Revision <= 0 || settings.Revision != requiredRevision || settings.ExpiresAt.Offset != TimeSpan.Zero ||
                 settings.ExpiresAt <= now || settings.NoticeVersion != NoCuiNotice.CurrentVersion ||
-                !Identifier(settings.ApprovalId)) return null;
+                !EvidenceRequirement.ValidPolicy(settings.Requirements) || !Identifier(settings.ApprovalId)) return null;
             using var document = JsonDocument.Parse(payload);
             if (document.RootElement.EnumerateObject().Any(p => p.Value.ValueKind == JsonValueKind.Null) ||
                 !document.RootElement.GetProperty("expiresAt").GetString()!.EndsWith('Z')) return null;
@@ -110,7 +117,7 @@ public sealed class ExternalReferencePolicyReader(GccsDbContext database, TimePr
                 default: return null;
             }
             var binding = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{sequence}:{payload}"))));
-            return new(settings.Mode, settings.Revision, binding, target, settings.ExpiresAt);
+            return new(settings.Mode, settings.Revision, binding, target, settings.ExpiresAt, settings.Requirements);
         }
         catch (JsonException) { return null; }
     }

@@ -11,6 +11,8 @@ internal sealed class ExternalReferenceConfiguration : IEntityTypeConfiguration<
     {
         entity.ToTable("external_references", table =>
         {
+            table.HasCheckConstraint("ck_external_reference_requirements",
+                "assigned_requirements BETWEEN 0 AND 31 AND accepted_requirements BETWEEN 0 AND 31 AND (accepted_requirements & assigned_requirements) = accepted_requirements AND (accepted_requirements = 0 OR (state = 'Reviewed' AND outcome IS NOT DISTINCT FROM 'Reviewed' AND due_at IS NOT NULL)) AND (assigned_requirements = 0 OR state <> 'Reviewed' OR accepted_requirements <> 0)");
             table.HasCheckConstraint("ck_external_reference_people", "custodian_membership_id <> reviewer_membership_id");
             table.HasCheckConstraint("ck_external_reference_revision", "revision > 0");
             table.HasCheckConstraint("ck_external_reference_binding", "policy_binding ~ '^[A-F0-9]{64}$'");
@@ -27,6 +29,8 @@ internal sealed class ExternalReferenceConfiguration : IEntityTypeConfiguration<
         entity.Property(x => x.State).HasMaxLength(32);
         entity.Property(x => x.Outcome).HasMaxLength(32);
         entity.Property(x => x.PolicyBinding).HasMaxLength(64);
+        entity.Property(x => x.AssignedRequirements).HasDefaultValue(0);
+        entity.Property(x => x.AcceptedRequirements).HasDefaultValue(0);
         entity.Property(x => x.Revision).IsConcurrencyToken();
         entity.HasIndex(x => x.Code).IsUnique();
         entity.HasIndex(x => new { x.TenantId, x.RequestId }).IsUnique();

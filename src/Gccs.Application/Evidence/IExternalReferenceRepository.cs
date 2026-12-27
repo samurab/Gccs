@@ -19,5 +19,7 @@ public sealed record ExternalReferenceRecord(
     DateOnly? DueAt, string PolicyBinding, int Revision, DateTimeOffset CreatedAt, Guid CreatedBy,
     DateTimeOffset UpdatedAt, Guid UpdatedBy, Guid RequestId)
 {
+    public int AssignedRequirements { get; init; }
+    public int AcceptedRequirements { get; init; }
     public override string ToString() => nameof(ExternalReferenceRecord);
 }

@@ -30,6 +30,18 @@ namespace Gccs.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<int>("AcceptedRequirements")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("accepted_requirements");
+
+                    b.Property<int>("AssignedRequirements")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("assigned_requirements");
+
                     b.Property<Guid>("Code")
                         .HasColumnType("uuid")
                         .HasColumnName("code");
@@ -135,6 +147,8 @@ namespace Gccs.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_external_reference_outcome", "outcome IS NULL OR outcome IN ('Reviewed','NeedsAttention','UnableToReview')");
 
                             t.HasCheckConstraint("ck_external_reference_people", "custodian_membership_id <> reviewer_membership_id");
+
+                            t.HasCheckConstraint("ck_external_reference_requirements", "assigned_requirements BETWEEN 0 AND 31 AND accepted_requirements BETWEEN 0 AND 31 AND (accepted_requirements & assigned_requirements) = accepted_requirements AND (accepted_requirements = 0 OR (state = 'Reviewed' AND outcome IS NOT DISTINCT FROM 'Reviewed' AND due_at IS NOT NULL)) AND (assigned_requirements = 0 OR state <> 'Reviewed' OR accepted_requirements <> 0)");
 
                             t.HasCheckConstraint("ck_external_reference_revision", "revision > 0");
 

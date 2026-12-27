@@ -17,6 +17,7 @@ public sealed class ExternalReferenceService(
     private sealed record Access(Guid ContractId, ExternalMember Actor, IReadOnlyList<ExternalMember> Members,
         ExternalReferencePolicy Policy, DateTimeOffset Now, IReadOnlySet<Guid> Invalidated)
     {
+        public int Applicable { get; } = EvidenceRequirement.Applicable(Policy.Requirements ?? []);
         public DateOnly Today => DateOnly.FromDateTime(Now.UtcDateTime);
         public bool CanManage => Has(Actor, Permission.ManageEvidence);
         public bool Assigned(Guid custodian, Guid reviewer) =>
@@ -27,7 +28,8 @@ public sealed class ExternalReferenceService(
             Members.Where(m => Has(m, permission)).Select(m => new ExternalReferenceCandidate(m.MembershipId, m.DisplayName)).ToArray();
 
         public ExternalReferenceLifecycle Lifecycle(ExternalReferenceRecord row) =>
-            row.State != "Retired" && (Invalidated.Contains(row.Id) || !Assigned(row.CustodianMembershipId, row.ReviewerMembershipId))
+            row.State != "Retired" && ((row.AssignedRequirements & ~Applicable) != 0 ||
+                Invalidated.Contains(row.Id) || !Assigned(row.CustodianMembershipId, row.ReviewerMembershipId))
                 ? new ExternalReferenceLifecycle("ReissueRequired", null)
                 : new ExternalReferenceLifecycle(row.State, row.DueAt).Effective(row.PolicyBinding == Policy.Binding, Today);
 
@@ -38,7 +40,9 @@ public sealed class ExternalReferenceService(
             var review = life.AllowsReview && Actor.MembershipId == row.ReviewerMembershipId;
             return new(row.Id, row.Revision, life.State, row.CustodianMembershipId, row.ReviewerMembershipId,
                 life.DueAt, map || review, (map || review) && Policy.Mode == "ApprovedPortal",
-                map, review, CanManage && row.State != "Retired");
+                map, review, CanManage && row.State != "Retired",
+                EvidenceRequirement.Codes(row.AssignedRequirements & Applicable),
+                life.State == "Reviewed" && life.DueAt > Today ? EvidenceRequirement.Codes(row.AcceptedRequirements) : []);
         }
     }
 
@@ -75,9 +79,13 @@ public sealed class ExternalReferenceService(
             var access = await AuthorizeAsync(contractClauseId, obligationId, token);
             var rows = await repository.ListAsync(contractClauseId, obligationId, token);
             EnsureFresh(access.Policy, token);
+            var items = rows.Select(access.Summary).ToArray();
+            var coverage = (access.Policy.Requirements ?? [])
+                .Select(rule => rule.Evaluate(items.Select(item => (item.Id, item.AcceptedRequirementCodes))))
+                .ToArray();
             return new ExternalReferenceList(access.Policy.Mode, access.Policy.Binding, access.Policy.ExpiresAt,
                 access.CanManage, access.Candidates(Permission.ManageEvidence), access.Candidates(Permission.ApproveEvidence),
-                rows.Select(access.Summary).ToArray());
+                items, coverage);
         }, ct);
 
     public Task CreateAsync(Guid contractClauseId, string obligationId, CreateExternalReference request, CancellationToken ct) =>
@@ -91,14 +99,19 @@ public sealed class ExternalReferenceService(
                 throw new ExternalReferenceException(400);
             var row = new ExternalReferenceRecord(Guid.NewGuid(), tenant.TenantId, access.ContractId, contractClauseId,
                 obligationId, request.CustodianMembershipId, request.ReviewerMembershipId, Guid.NewGuid(), "PendingMapping",
-                null, null, access.Policy.Binding, 1, access.Now, tenant.UserId, access.Now, tenant.UserId, request.RequestId);
+                null, null, access.Policy.Binding, 1, access.Now, tenant.UserId, access.Now, tenant.UserId, request.RequestId)
+            {
+                AssignedRequirements = EvidenceRequirement.Select(request.RequirementCodes, access.Applicable)
+                    ?? throw new ExternalReferenceException(400)
+            };
             await repository.SaveAsync(row, null, token);
             await AuditAsync(row, access.Policy.Revision, AuditAction.Created, "ExternalReferenceCreated", token);
             EnsureFresh(access.Policy, token);
             return true;
         }, ct);
 
-    public Task<object?> ExecuteAsync(Guid id, string action, ExternalReferenceCommand request, CancellationToken ct) =>
+    public Task<object?> ExecuteAsync(Guid id, string action, ExternalReferenceCommand request, CancellationToken ct,
+        string[]? classification = null) =>
         transaction.ExecuteSerializableAsync<object?>(async token =>
         {
             await policies.LockAsync(token);
@@ -119,6 +132,21 @@ public sealed class ExternalReferenceService(
             };
             if (!allowed) throw new ExternalReferenceException(403);
 
+            // A previously unclassified reference may be assigned only during custodian confirmation.
+            var assigned = row.AssignedRequirements;
+            if (action == "confirm-mapping" && assigned == 0)
+                assigned = EvidenceRequirement.Select(classification, access.Applicable) ?? throw new ExternalReferenceException(400);
+            else if (classification != null) throw new ExternalReferenceException(400);
+
+            var accepted = 0;
+            if (action == "review" && request.Outcome == "Reviewed")
+            {
+                if (assigned == 0 && access.Applicable != 0) throw new ExternalReferenceException(409);
+                accepted = EvidenceRequirement.Select(request.AcceptedRequirementCodes, assigned)
+                    ?? throw new ExternalReferenceException(400);
+            }
+            else if (request.AcceptedRequirementCodes != null) throw new ExternalReferenceException(400);
+
             if (action is "reveal-code" or "prepare-portal")
             {
                 var reveal = action == "reveal-code";
@@ -133,6 +161,7 @@ public sealed class ExternalReferenceService(
                 ?? throw new ExternalReferenceException(400);
             var updated = row with
             {
+                AssignedRequirements = assigned, AcceptedRequirements = accepted,
                 State = next.State, Outcome = request.Outcome, DueAt = next.DueAt,
                 PolicyBinding = action == "confirm-mapping" ? access.Policy.Binding : row.PolicyBinding,
                 Revision = checked(row.Revision + 1), UpdatedAt = access.Now, UpdatedBy = tenant.UserId
@@ -153,6 +182,11 @@ public sealed class ExternalReferenceService(
             ["policyRevision"] = policyRevision.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["state"] = row.State
         };
+        if (action != AuditAction.Viewed && row.State != "Retired" && row.AssignedRequirements != 0)
+        {
+            metadata["requirementCodes"] = string.Join(",", EvidenceRequirement.Codes(row.AssignedRequirements));
+            metadata["acceptedRequirementCodes"] = string.Join(",", EvidenceRequirement.Codes(row.AcceptedRequirements));
+        }
         if (action == AuditAction.Updated && row.State == "Reviewed" && row.DueAt is { } due)
             metadata["reviewDueAt"] = due.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
         return audit.WriteAsync(tenant.TenantId, tenant.UserId, action, "ExternalReference", row.Id.ToString(),

@@ -23,8 +23,12 @@ for (const mode of ["ManualLookup", "ApprovedPortal"]) {
       custodianMembershipId: "44444444-4444-4444-8444-444444444444",
       reviewerMembershipId: "55555555-5555-4555-8555-555555555555",
       reviewDueAt: null, canReveal: true, canConfirmMapping: true, canPreparePortal: mode === "ApprovedPortal",
+      requirementCodes: ["Inspection"], acceptedRequirementCodes: [],
       canReview: false, canRetire: false
     }));
+    let reviewerView = false;
+    let accepted = false;
+    const due = new Date(Date.now() + 604800000).toISOString().slice(0, 10);
     let creations = 0;
     let prepared = 0;
     let visits = 0;
@@ -64,15 +68,27 @@ for (const mode of ["ManualLookup", "ApprovedPortal"]) {
       if (path.endsWith("/local")) return route.fulfill({ json: obligation });
       if (path.endsWith("/external-references")) {
         if (request.method() === "POST") {
+          expect(request.postDataJSON().requirementCodes).toEqual(["Inspection"]);
           creations++;
           return route.fulfill({ status: 204 });
         }
         return route.fulfill({ json: {
-          mode, items: items.slice(0, 1 + creations), policyBinding: "A".repeat(64),
+          coverage: [{ requirementCode: "Inspection", minimumReviews: 1, currentReviews: Number(accepted), covered: accepted }],
+          mode, items: reviewerView ? [{ ...items[0], revision: accepted ? 3 : 2,
+            state: accepted ? "Reviewed" : "MappingConfirmed", canConfirmMapping: false,
+            canReview: !accepted, canReveal: !accepted, canPreparePortal: !accepted && mode === "ApprovedPortal",
+            reviewDueAt: accepted ? due : null, acceptedRequirementCodes: accepted ? ["Inspection"] : []
+          }, items[1]] : items.slice(0, 1 + creations), policyBinding: "A".repeat(64),
           policyExpiresAt: new Date(Date.now() + 3600000).toISOString(), canCreate: true,
           custodians: [{ membershipId: items[0].custodianMembershipId, displayName: "Member A" }],
           reviewers: [{ membershipId: items[0].reviewerMembershipId, displayName: "Member B" }]
         } });
+      }
+      if (reviewerView && path === `/api/external-references/${items[0].id}/review`) {
+        expect(request.postDataJSON()).toEqual({ revision: 2, policyBinding: "A".repeat(64),
+          outcome: "Reviewed", reviewDueAt: due, acceptedRequirementCodes: ["Inspection"] });
+        accepted = true;
+        return route.fulfill({ status: 204 });
       }
       if (path.endsWith("/reveal-code")) return route.fulfill({ json: { code: codes[items.findIndex(item => path.includes(item.id))] } });
       if (path.endsWith("/prepare-portal")) {
@@ -95,6 +111,9 @@ for (const mode of ["ManualLookup", "ApprovedPortal"]) {
     await panel.getByLabel("Reviewer").selectOption({ label: "Member B" });
     await expect(add).toBeDisabled();
     await panel.getByLabel(/separate reference/).check();
+    await expect(add).toBeDisabled();
+    await expect(panel.getByText(/0 of 1 requirements/)).toBeVisible();
+    await panel.getByLabel("Inspection records", { exact: true }).check();
     await add.dblclick({ delay: 100 });
     await expect(panel.getByText("Reference updated.")).toBeVisible();
     await expect(panel.getByRole("heading", { name: /Pending Mapping/ })).toHaveCount(2);
@@ -147,6 +166,16 @@ for (const mode of ["ManualLookup", "ApprovedPortal"]) {
     await expect(retired.locator("button,a,input")).toHaveCount(0);
     await expect(panel.getByRole("article").first()).toContainText("Pending Mapping");
     expect(creations).toBe(1);
+    reviewerView = true;
+    await panel.getByText("Reload references").click();
+    const review = panel.getByRole("article").first();
+    await review.getByLabel("Review outcome").selectOption("Reviewed");
+    await review.getByLabel(/Next review date/).fill(due);
+    await expect(review.getByText("Record review")).toBeDisabled();
+    await review.getByLabel("Inspection records").check();
+    await review.getByText("Record review").click();
+    await expect(panel.getByText(/1 of 1 requirements covered/)).toBeVisible();
+    await expect(review).toContainText("Currently accepted · Inspection records");
     const leaked = await page.evaluate(markers => markers.some(value =>
       JSON.stringify([localStorage, sessionStorage, history.state, location.href]).includes(value)), [...codes, portal]);
     expect(leaked).toBe(false);

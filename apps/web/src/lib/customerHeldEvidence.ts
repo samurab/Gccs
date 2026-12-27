@@ -6,6 +6,17 @@ const states = [
   "UnableToReview", "Retired", "ReconfirmationRequired", "ReissueRequired"
 ] as const;
 
+export const requirementLabels = {
+  Inspection: "Inspection records",
+  Training: "Training records",
+  CorrectiveAction: "Corrective action records",
+  Assessment: "Assessment records",
+  ManagementApproval: "Management approval records"
+} as const;
+
+export type RequirementCode = keyof typeof requirementLabels;
+type Coverage = { requirementCode: RequirementCode; minimumReviews: number; currentReviews: number; covered: boolean };
+
 export type Candidate = { membershipId: string; displayName: string };
 export type Reference = {
   id: string;
@@ -19,6 +30,8 @@ export type Reference = {
   canConfirmMapping: boolean;
   canReview: boolean;
   canRetire: boolean;
+  requirementCodes: RequirementCode[];
+  acceptedRequirementCodes: RequirementCode[];
 };
 export type ReferenceList = {
   mode: "ManualLookup" | "ApprovedPortal";
@@ -28,6 +41,7 @@ export type ReferenceList = {
   custodians: Candidate[];
   reviewers: Candidate[];
   items: Reference[];
+  coverage: Coverage[];
 };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -61,13 +75,39 @@ function validItem(item: unknown, mode: string): boolean {
     (!item.canPreparePortal || (mode === "ApprovedPortal" && item.canReveal === true));
 }
 
+function validCodes(codes: unknown, allowed: string[]): codes is RequirementCode[] {
+  return Array.isArray(codes) && codes.every(code => allowed.includes(code)) &&
+    new Set(codes).size === codes.length;
+}
+
+function validCoverage(coverage: unknown, items: Reference[]) {
+  if (!Array.isArray(coverage) || !coverage.every(row => record(row) &&
+    typeof row.requirementCode === "string" && Object.hasOwn(requirementLabels, row.requirementCode) &&
+    typeof row.minimumReviews === "number" && Number.isInteger(row.minimumReviews) &&
+    row.minimumReviews >= 1 && row.minimumReviews <= 10)) return false;
+
+  const codes = coverage.map(row => row.requirementCode);
+  if (!validCodes(codes, Object.keys(requirementLabels))) return false;
+  for (const item of items) {
+    if (!validCodes(item.requirementCodes, codes) ||
+      !validCodes(item.acceptedRequirementCodes, item.requirementCodes)) return false;
+    if (item.acceptedRequirementCodes.length && (item.state !== "Reviewed" ||
+      !item.reviewDueAt || Date.parse(item.reviewDueAt) <= Date.now())) return false;
+  }
+  return coverage.every(row => {
+    const count = items.filter(item => item.acceptedRequirementCodes.includes(row.requirementCode)).length;
+    return row.currentReviews === count && row.covered === (count >= row.minimumReviews);
+  });
+}
+
 export function parseList(data: unknown): ReferenceList {
   if (!record(data) || (data.mode !== "ManualLookup" && data.mode !== "ApprovedPortal") ||
     typeof data.policyBinding !== "string" || !/^[0-9A-F]{64}$/.test(data.policyBinding) ||
     typeof data.policyExpiresAt !== "string" || !(Date.parse(data.policyExpiresAt) > Date.now()) ||
     typeof data.canCreate !== "boolean" || !candidates(data.custodians) || !candidates(data.reviewers) ||
     !Array.isArray(data.items) || !data.items.every(item => validItem(item, String(data.mode))) ||
-    new Set(data.items.map(item => item.id)).size !== data.items.length) throw new Error();
+    new Set(data.items.map(item => item.id)).size !== data.items.length ||
+    !validCoverage(data.coverage, data.items)) throw new Error();
   return data as ReferenceList;
 }
 

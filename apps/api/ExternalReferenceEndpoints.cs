@@ -64,6 +64,7 @@ public static class ExternalReferenceEndpoints
         {
             if (service is null) return Error(context, 404);
             ExternalReferenceCommand command;
+            string[]? classification = null;
             if (action == "review")
             {
                 var review = await ReadAsync<ExternalReferenceCommand>(context.Request, ct);
@@ -71,6 +72,13 @@ public static class ExternalReferenceEndpoints
                     (review.Outcome == "Reviewed") != review.ReviewDueAt.HasValue)
                     return Error(context, 400);
                 command = review;
+            }
+            else if (action == "confirm-mapping")
+            {
+                var mapping = await ReadAsync<MappingRequest>(context.Request, ct);
+                if (mapping == null) return Error(context, 400);
+                command = new(mapping.Revision, mapping.PolicyBinding);
+                classification = mapping.RequirementCodes;
             }
             else
             {
@@ -80,7 +88,7 @@ public static class ExternalReferenceEndpoints
             }
 
             if (command.Revision <= 0 || !ValidBinding(command.PolicyBinding)) return Error(context, 400);
-            var result = await service.ExecuteAsync(internalId, action, command, ct);
+            var result = await service.ExecuteAsync(internalId, action, command, ct, classification);
             return result is null ? Results.NoContent() : Results.Ok(result);
         }).WithName(name);
 
@@ -88,6 +96,7 @@ public static class ExternalReferenceEndpoints
         else endpoint.RequireAnyPermission(Permission.ManageEvidence, Permission.ApproveEvidence);
     }
 
+    private sealed record MappingRequest(int Revision, string PolicyBinding, string[]? RequirementCodes = null);
     private sealed record RevisionRequest(int Revision, string PolicyBinding);
 
     private static bool ValidBinding(string value) => value.Length == 64 && value.All(char.IsAsciiHexDigitUpper);

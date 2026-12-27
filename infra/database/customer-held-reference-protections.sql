@@ -1,4 +1,4 @@
--- Install after both EF migrations. This single statement either installs the
+-- Install after the customer-held EF migrations. This single statement either installs the
 -- complete set or fails. Never replace a pre-existing function or reset history.
 DO $install$
 BEGIN

@@ -13,6 +13,7 @@ using Gccs.Domain.Audit;
 using Gccs.Domain.Common;
 using Gccs.Domain.Companies;
 using Gccs.Domain.Contracts;
+using Gccs.Domain.Evidence;
 using Gccs.Domain.Identity;
 using Gccs.Domain.Tenancy;
 using Gccs.Infrastructure.Ai;
@@ -51,6 +52,143 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
     private static string Route(Guid id, string action) => $"/api/external-references/{id}/{action}";
     private CreateExternalReference Create => new(Binding, Guid.NewGuid(), custodianId, reviewerId);
     private static object Command(int revision = 1) => new { revision, policyBinding = Binding };
+
+    [PostgresFact]
+    [Trait("Category", "PostgresIntegration")]
+    public async Task Approved_requirements_follow_current_independent_acceptances_in_both_methods()
+    {
+        await using var factory = Factory(postgres: true);
+        foreach (var portal in new[] { false, true })
+        {
+            policy.PortalEnabled = portal;
+            policy.Requirements = [new("Inspection", 2), new("Training", 1), new("Assessment", 1)];
+            using var client = factory.CreateClient();
+            var path = portal ? Collection : Collection.Replace(clause.ToString(), second.ToString());
+            async Task<ExternalReferenceList> Read() =>
+                (await Send(client, reviewer, path, null, 200)).Deserialize<ExternalReferenceList>(JsonSerializerOptions.Web)!;
+
+            Assert.All((await Read()).Coverage, rule => Assert.False(rule.Covered));
+            foreach (var codes in new string[]?[] { null, [], ["Inspection", "Inspection"], ["untrusted"], ["ManagementApproval"], [null!] })
+                await Send(client, custodian, path, Create with { RequirementCodes = codes }, 400);
+            Assert.Empty((await Read()).Items);
+
+            var due = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(6);
+            var review = new ExternalReferenceCommand(2, Binding, "Reviewed", due, ["Inspection"]);
+            for (var i = 1; i <= 2; i++)
+            {
+                var create = Create with { RequirementCodes = ["Inspection", "Training"] };
+                await Send(client, custodian, path, create, 204);
+                await Send(client, custodian, path, create, 409);
+                var reference = (await Read()).Items.Single(x => x.State == "PendingMapping");
+                var mapping = Route(reference.Id, "confirm-mapping");
+                await Send(client, custodian, mapping, new { revision = 1, policyBinding = Binding,
+                    requirementCodes = new[] { "Assessment" } }, 400);
+                await Send(client, custodian, mapping, Command(), 204);
+                var route = Route(reference.Id, "review");
+                await Send(client, custodian, route, review, 403);
+                await Send(client, reviewer, route, review, 404, other);
+                await Send(client, reviewer, route, review with { AcceptedRequirementCodes = null }, 400);
+                await Send(client, reviewer, route, review with { AcceptedRequirementCodes = ["Assessment"] }, 400);
+                await Send(client, reviewer, route, review with { AcceptedRequirementCodes = ["Training", "Training"] }, 400);
+                await Send(client, reviewer, route, review with { Outcome = "NeedsAttention", ReviewDueAt = null }, 400);
+                fault.Enabled = true;
+                await Send(client, reviewer, route, review, 500);
+                fault.Enabled = false;
+                Assert.Equal(i - 1, (await Read()).Coverage[0].CurrentReviews);
+                await Send(client, reviewer, route, review, 204);
+                await Send(client, reviewer, route, review, 409);
+                var current = await Read();
+                Assert.Equal(i, current.Coverage[0].CurrentReviews);
+                Assert.Equal(i == 2, current.Coverage[0].Covered);
+                Assert.False(current.Coverage[1].Covered);
+                Assert.False(current.Coverage[2].Covered);
+            }
+
+            var first = (await Read()).Items[0];
+            await Send(client, custodian, Route(first.Id, "retire"), Command(3), 204);
+            var after = await Read();
+            Assert.Equal(1, after.Coverage[0].CurrentReviews);
+            Assert.Empty(after.Items[0].AcceptedRequirementCodes);
+            Assert.All(after.Coverage, rule => Assert.False(rule.Covered));
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+            var audits = await db.AuditLogEntries.Where(e => e.EntityId == first.Id.ToString()).ToArrayAsync();
+            Assert.Equal(4, audits.Length);
+            var metadata = JsonDocument.Parse(audits.Single(e => e.Summary == "ExternalReferenceReviewed").MetadataJson!).RootElement;
+            Assert.Equal("Inspection", metadata.GetProperty("acceptedRequirementCodes").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task Coverage_expires_at_utc_due_date_and_stays_separate_from_other_tenants()
+    {
+        policy.Requirements = [new("Inspection", 1)];
+        await using var factory = Factory();
+        using var client = factory.CreateClient();
+        await Send(client, custodian, Collection, Create with { RequirementCodes = ["Inspection"] }, 204);
+        var id = (await List(client, custodian)).Items.Single().Id;
+        await Send(client, custodian, Route(id, "confirm-mapping"), Command(), 204);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        await Send(client, reviewer, Route(id, "review"),
+            new ExternalReferenceCommand(2, Binding, "Reviewed", today.AddDays(5), ["Inspection"]), 204);
+        Assert.True((await List(client, custodian)).Coverage.Single().Covered);
+        var otherPath = Collection.Replace(clause.ToString(), otherClause.ToString());
+        var otherList = await Send(client, custodian, otherPath, null, 200, other);
+        Assert.Empty(otherList.GetProperty("coverage").EnumerateArray());
+        Assert.DoesNotContain("Inspection", otherList.ToString());
+        await Send(client, custodian, otherPath,
+            new CreateExternalReference(Replacement, Guid.NewGuid(), otherCustodian, otherReviewer, ["Inspection"]), 400, other);
+        await Update(factory, db =>
+        {
+            db.Entry(db.Set<ExternalReferenceRecord>().Single()).Property(r => r.DueAt).CurrentValue = today;
+        });
+        var expired = await List(client, reviewer);
+        Assert.Equal("Overdue", expired.Items.Single().State);
+        Assert.Empty(expired.Items.Single().AcceptedRequirementCodes);
+        Assert.False(expired.Coverage.Single().Covered);
+        await Send(client, reviewer, Route(id, "review"), new ExternalReferenceCommand(3, Binding, "UnableToReview"), 204);
+        Assert.False((await List(client, custodian)).Coverage.Single().Covered);
+    }
+
+    [PostgresFact]
+    [Trait("Category", "PostgresIntegration")]
+    public async Task Existing_review_needs_deliberate_classification_and_new_review()
+    {
+        await using var factory = Factory(postgres: true);
+        using var client = factory.CreateClient();
+        await Send(client, custodian, Collection, Create, 204);
+        var id = (await List(client, custodian)).Items.Single().Id;
+        var mapping = Route(id, "confirm-mapping");
+        await Send(client, custodian, mapping, Command(), 204);
+        var due = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(7);
+        await Send(client, reviewer, Route(id, "review"), new ExternalReferenceCommand(2, Binding, "Reviewed", due), 204);
+        policy.Requirements = [new("Inspection", 1), new("Training", 1)];
+        policy.CurrentBinding = Replacement;
+        var prior = await List(client, reviewer);
+        Assert.Equal("ReconfirmationRequired", prior.Items.Single().State);
+        Assert.Empty(prior.Items.Single().RequirementCodes);
+        Assert.All(prior.Coverage, rule => Assert.False(rule.Covered));
+        await Send(client, custodian, mapping, new { revision = 3, policyBinding = Replacement }, 400);
+        var assign = new { revision = 3, policyBinding = Replacement, requirementCodes = new[] { "Inspection", "Training" } };
+        await Send(client, reviewer, mapping, assign, 403);
+        await Send(client, custodian, mapping, assign, 204);
+        Assert.All((await List(client, reviewer)).Coverage, rule => Assert.False(rule.Covered));
+        await Send(client, reviewer, Route(id, "review"),
+            new ExternalReferenceCommand(4, Replacement, "Reviewed", due, ["Inspection", "Training"]), 204);
+        Assert.All((await List(client, reviewer)).Coverage, rule => Assert.True(rule.Covered));
+        policy.CurrentBinding = Binding;
+        policy.Requirements = [new("Training", 1)];
+        var stale = await List(client, custodian);
+        Assert.False(stale.Coverage.Single().Covered);
+        Assert.Equal("ReissueRequired", stale.Items.Single().State);
+        Assert.DoesNotContain("Inspection", JsonSerializer.Serialize(stale));
+        await Send(client, custodian, Route(id, "retire"), Command(5), 204);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        var entries = await db.AuditLogEntries.Where(e => e.EntityId == id.ToString()).ToListAsync();
+        Assert.DoesNotContain("Inspection", entries.Single(e => e.Summary == "ExternalReferenceRetired").MetadataJson);
+        Assert.Contains(entries, e => e.Summary == "ExternalReferenceReviewed" && e.MetadataJson!.Contains("Inspection"));
+    }
 
     [Theory]
     [InlineData(false)]
@@ -663,6 +801,7 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
 
     private sealed class TestPolicy : IExternalReferencePolicy
     {
+        public EvidenceRequirement[]? Requirements;
         public bool Enabled = true;
         public Guid ManualTenantId;
         public bool PortalEnabled = true;
@@ -672,7 +811,8 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
             var portal = PortalEnabled && tenantId != ManualTenantId;
             return Task.FromResult<ExternalReferencePolicy?>(Enabled
                 ? new(portal ? "ApprovedPortal" : "ManualLookup", 1, tenantId == ManualTenantId ? Replacement : CurrentBinding,
-                    portal ? Portal : null, DateTimeOffset.UtcNow.AddDays(1))
+                    portal ? Portal : null, DateTimeOffset.UtcNow.AddDays(1),
+                    tenantId == ManualTenantId ? null : Requirements)
                 : null);
         }
     }

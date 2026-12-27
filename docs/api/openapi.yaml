@@ -2136,7 +2136,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ExternalReferenceRevision"
+              $ref: "#/components/schemas/ExternalReferenceMapping"
       responses:
         "204":
           description: Command completed without disclosing the code or a destination.
@@ -4787,6 +4787,30 @@ components:
       pattern: '^[0-9A-F]{64}$'
       description: Opaque binding returned for this parent. Refresh on conflict.
 
+    EvidenceRequirementCode:
+      type: string
+      enum: [Inspection, Training, CorrectiveAction, Assessment, ManagementApproval]
+
+    EvidenceRequirementCodes:
+      type: array
+      uniqueItems: true
+      maxItems: 5
+      items:
+        $ref: "#/components/schemas/EvidenceRequirementCode"
+
+    ExternalReferenceMapping:
+      type: object
+      additionalProperties: false
+      required: [revision, policyBinding]
+      properties:
+        revision: { type: integer, minimum: 1 }
+        policyBinding:
+          $ref: "#/components/schemas/ExternalReferenceBinding"
+        requirementCodes:
+          description: Required only for first classification of a legacy reference under a configured policy.
+          $ref: "#/components/schemas/EvidenceRequirementCodes"
+          minItems: 1
+
     CreateExternalReference:
       type: object
       additionalProperties: false
@@ -4794,6 +4818,10 @@ components:
       properties:
         policyBinding:
           $ref: "#/components/schemas/ExternalReferenceBinding"
+        requirementCodes:
+          description: Select one or more configured codes when the policy defines requirements. Otherwise omit.
+          $ref: "#/components/schemas/EvidenceRequirementCodes"
+          minItems: 1
         requestId: { type: string, format: uuid }
         custodianMembershipId: { type: string, format: uuid }
         reviewerMembershipId: { type: string, format: uuid }
@@ -4815,6 +4843,10 @@ components:
         revision: { type: integer, minimum: 1 }
         policyBinding:
           $ref: "#/components/schemas/ExternalReferenceBinding"
+        acceptedRequirementCodes:
+          description: Required for Reviewed on classified references. Select only assigned requirements explicitly accepted. Otherwise omit.
+          $ref: "#/components/schemas/EvidenceRequirementCodes"
+          minItems: 1
         outcome: { type: string, enum: [Reviewed, NeedsAttention, UnableToReview] }
         reviewDueAt: { type: [string, "null"], format: date }
       if:
@@ -4855,8 +4887,12 @@ components:
       type: object
       additionalProperties: false
       required: [id, revision, state, custodianMembershipId, reviewerMembershipId, reviewDueAt,
-        canReveal, canPreparePortal, canConfirmMapping, canReview, canRetire]
+        canReveal, canPreparePortal, canConfirmMapping, canReview, canRetire, requirementCodes, acceptedRequirementCodes]
       properties:
+        requirementCodes:
+          $ref: "#/components/schemas/EvidenceRequirementCodes"
+        acceptedRequirementCodes:
+          $ref: "#/components/schemas/EvidenceRequirementCodes"
         id: { type: string, format: uuid }
         revision: { type: integer, minimum: 1 }
         state:
@@ -4874,8 +4910,22 @@ components:
     ExternalReferenceList:
       type: object
       additionalProperties: false
-      required: [mode, policyBinding, policyExpiresAt, canCreate, custodians, reviewers, items]
+      required: [mode, policyBinding, policyExpiresAt, canCreate, custodians, reviewers, items, coverage]
       properties:
+        coverage:
+          type: array
+          maxItems: 5
+          description: One row per applicable requirement. Empty means coverage is unavailable.
+          items:
+            type: object
+            additionalProperties: false
+            required: [requirementCode, minimumReviews, currentReviews, covered]
+            properties:
+              requirementCode:
+                $ref: "#/components/schemas/EvidenceRequirementCode"
+              minimumReviews: { type: integer, minimum: 1, maximum: 10 }
+              currentReviews: { type: integer, minimum: 0 }
+              covered: { type: boolean }
         mode: { type: string, enum: [ManualLookup, ApprovedPortal] }
         policyBinding:
           $ref: "#/components/schemas/ExternalReferenceBinding"

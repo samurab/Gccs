@@ -8,6 +8,7 @@ const code = "4bd9bdb1-b871-4f3f-8ed7-36304c849d00";
 const custodianMembershipId = "11f2598a-7097-4048-bbd6-08ae7429b330";
 const reviewerMembershipId = "11f2598a-7097-4048-bbd6-08ae7429b331";
 const item = {
+  requirementCodes: [], acceptedRequirementCodes: [],
   id, revision: 1, state: "PendingMapping", custodianMembershipId, reviewerMembershipId,
   reviewDueAt: null, canReveal: true, canPreparePortal: false, canConfirmMapping: true,
   canReview: false, canRetire: true
@@ -15,7 +16,7 @@ const item = {
 const policyBinding = "A".repeat(64);
 const list = {
   mode: "ManualLookup", policyExpiresAt: new Date(Date.now() + 3600000).toISOString(), policyBinding,
-  canCreate: true, items: [item],
+  coverage: [], canCreate: true, items: [item],
   custodians: [{ membershipId: custodianMembershipId, displayName: "Member A" }],
   reviewers: [{ membershipId: reviewerMembershipId, displayName: "Member B" }]
 };
@@ -186,4 +187,62 @@ it("requires deliberate confirmation for another active assignment to the same p
   expect(fetchMock).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByLabelText(/separate reference/));
   expect(add).toBeEnabled();
+});
+
+const coverage = ["Inspection", "Training"].map(requirementCode =>
+  ({ requirementCode, minimumReviews: 1, currentReviews: 0, covered: false }));
+
+it.each(["ManualLookup", "ApprovedPortal"])("requires explicit acceptance and shows partial coverage for %s", async mode => {
+  const pending = { ...item, requirementCodes: ["Inspection", "Training"], state: "MappingConfirmed",
+    canConfirmMapping: false, canReview: true, canPreparePortal: mode === "ApprovedPortal" };
+  const data = { ...list, mode, coverage, canCreate: false, items: [pending] };
+  await show(data);
+  expect(screen.getByText(/0 of 2 requirements/)).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Review outcome"), { target: { value: "Reviewed" } });
+  const due = new Date(Date.now() + 604800000).toISOString().slice(0, 10);
+  fireEvent.change(screen.getByLabelText(/Next review date/), { target: { value: due } });
+  const record = screen.getByText("Record review");
+  expect(record).toBeDisabled();
+  fireEvent.click(screen.getByLabelText("Inspection records"));
+  expect(record).toBeEnabled();
+  const reviewed = { ...pending, revision: 2, state: "Reviewed", canReview: false, canReveal: false,
+    canPreparePortal: false, acceptedRequirementCodes: ["Inspection"], reviewDueAt: due };
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({
+    ...data, items: [reviewed], coverage: [{ ...coverage[0], currentReviews: 1, covered: true }, coverage[1]]
+  }));
+  fireEvent.click(record);
+  await screen.findByText(/1 of 2 requirements covered/);
+  expect(screen.getByText("Training records · Outstanding")).toBeVisible();
+  expect(screen.getByText("Inspection records · Covered")).toBeVisible();
+  expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+    policyBinding, revision: 1, outcome: "Reviewed", reviewDueAt: due, acceptedRequirementCodes: ["Inspection"]
+  });
+});
+
+it("classifies a legacy mapping deliberately and preserves the attestation", async () => {
+  await show({ ...list, coverage, canCreate: false });
+  expect(screen.getByText(/Unclassified/)).toBeVisible();
+  const confirm = screen.getByText("Confirm mapping");
+  expect(confirm).toBeDisabled();
+  fireEvent.click(screen.getByLabelText("Training records"));
+  fireEvent.click(screen.getByLabelText(/confirmed exactly one/));
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 409 }));
+  fireEvent.click(confirm);
+  await screen.findByText(/Could not verify/);
+  expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+    policyBinding, revision: 1, requirementCodes: ["Training"]
+  });
+  expect(screen.queryByText(/Unclassified/)).toBeNull();
+});
+
+it.each([
+  { rows: [{ ...coverage[0], requirementCode: "untrusted" }] },
+  { rows: [coverage[0], coverage[0]] },
+  { rows: [{ ...coverage[0], covered: true, currentReviews: 1 }] }
+])("hides actions for inconsistent coverage %#", async ({ rows }) => {
+  vi.stubGlobal("fetch", fetchMock.mockResolvedValueOnce(Response.json({ ...list, coverage: rows })));
+  render(<CustomerHeldEvidence contractClauseId={id} obligationId="example" />);
+  fireEvent.click(screen.getByText("Load references"));
+  await screen.findByText(/Could not verify/);
+  expect(screen.queryByText("Show reference ID")).toBeNull();
 });

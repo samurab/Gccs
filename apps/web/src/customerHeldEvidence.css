@@ -63,3 +63,18 @@
     display: none;
   }
 }
+
+.customer-held .requirement-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  flex-basis: 100%;
+}
+
+.customer-held .requirement-choices legend {
+  margin-bottom: 6px;
+}
+
+.customer-held li {
+  margin-bottom: 10px;
+}

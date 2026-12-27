@@ -32,7 +32,30 @@ public sealed class ExternalReferencePolicyTests
     }
 
     private static Gccs.Application.Evidence.ExternalReferencePolicy? Parse(Dictionary<string, object?> values) =>
-        ExternalReferencePolicyReader.Parse(JsonSerializer.Serialize(values), Tenant, Clause, "O1", 1, 2, Now);
+        ExternalReferencePolicyReader.Parse(JsonSerializer.Serialize(values, JsonSerializerOptions.Web), Tenant, Clause, "O1", 1, 2, Now);
+
+    [Fact]
+    public void Only_explicit_unique_approved_categories_with_bounded_counts_are_allowed()
+    {
+        foreach (var portal in new[] { false, true })
+        {
+            var values = Policy(portal);
+            var prior = Parse(values)!;
+            var rule = new EvidenceRequirement("Inspection", 1);
+            values["requirements"] = new[] { rule };
+            var parsed = Parse(values)!;
+            Assert.NotEqual(prior.Binding, parsed.Binding);
+            Assert.Equal(rule, Assert.Single(parsed.Requirements!));
+            foreach (var invalid in new object?[] { null, Array.Empty<object>(), new object?[] { null },
+                new[] { rule, rule }, new[] { rule with { Code = "untrusted" } },
+                new[] { rule with { MinimumReviews = 0 } }, new[] { rule with { MinimumReviews = 11 } },
+                new[] { new { code = "Inspection", minimumReviews = 1, notes = "untrusted" } } })
+            {
+                values["requirements"] = invalid;
+                Assert.Null(Parse(values));
+            }
+        }
+    }
 
     [Fact]
     public void ModesAreExclusiveAndBoundToConfiguration()

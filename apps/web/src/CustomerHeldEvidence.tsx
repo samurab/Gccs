@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
-  type Candidate, type Reference, type ReferenceList, ReferenceDenied,
+  type RequirementCode, requirementLabels, type Candidate, type Reference, type ReferenceList, ReferenceDenied,
   parseCode, parseList, parsePortal, requestReference
 } from "./lib/customerHeldEvidence";
 import "./customerHeldEvidence.css";
@@ -19,21 +19,56 @@ function Assignee({ label, candidates, onSelect }: {
   </label>;
 }
 
+function RequirementChoices({ title, codes, selected, onChange }: {
+  title: string; codes: RequirementCode[]; selected: RequirementCode[]; onChange: (codes: RequirementCode[]) => void;
+}) {
+  if (!codes.length) return null;
+  return <fieldset className="requirement-choices">
+    <legend>{title}</legend>
+    {codes.map(code => <label key={code}>
+      <input type="checkbox" checked={selected.includes(code)} onChange={event =>
+        onChange(event.target.checked ? [...selected, code] : selected.filter(value => value !== code))} />
+      {requirementLabels[code]}
+    </label>)}
+  </fieldset>;
+}
+
+function CoverageSummary({ list }: { list: ReferenceList }) {
+  if (!list.coverage.length) return <p>No approved requirement list. Coverage is unavailable.</p>;
+  const covered = list.coverage.filter(row => row.covered).length;
+  return <section aria-label="Evidence requirements">
+    <h4>{covered} of {list.coverage.length} requirements covered ({Math.floor(100 * covered / list.coverage.length)}%)</h4>
+    <p>Only current reviewer acceptances count. Coverage does not close this obligation or change readiness.</p>
+    <ul>{list.coverage.map(row => {
+      const references = list.items.flatMap((item, i) =>
+        item.requirementCodes.includes(row.requirementCode) && item.state !== "Retired"
+          ? [`Reference ${i + 1}${item.acceptedRequirementCodes.includes(row.requirementCode) ? " (accepted)" : ""}`] : []);
+      return <li key={row.requirementCode}>
+        <strong>{requirementLabels[row.requirementCode]} · {row.covered ? "Covered" : "Outstanding"}</strong>
+        <br />{row.currentReviews} current of {row.minimumReviews} required · {references.join(", ") || "No active reference"}
+      </li>;
+    })}</ul>
+  </section>;
+}
+
 function CreateReferenceForm({ list, onCreate }: {
   list: ReferenceList;
-  onCreate: (custodian: string, reviewer: string) => void;
+  onCreate: (custodian: string, reviewer: string, codes: RequirementCode[]) => void;
 }) {
+  const [codes, setCodes] = useState<RequirementCode[]>([]);
   const [custodian, setCustodian] = useState("");
   const [reviewer, setReviewer] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const existing = list.items.filter(item => item.state !== "Retired" &&
     item.custodianMembershipId === custodian && item.reviewerMembershipId === reviewer);
-  const ready = list.custodians.some(person => person.membershipId === custodian) &&
+  const ready = (!list.coverage.length || codes.length > 0) && list.custodians.some(person => person.membershipId === custodian) &&
     list.reviewers.some(person => person.membershipId === reviewer) && (!existing.length || confirmed);
   return <form className="reference-actions" onSubmit={event => {
     event.preventDefault();
-    if (ready) onCreate(custodian, reviewer);
+    if (ready) onCreate(custodian, reviewer, codes);
   }}>
+    <RequirementChoices title="Assign one or more requirements" codes={list.coverage.map(row => row.requirementCode)}
+      selected={codes} onChange={setCodes} />
     <Assignee label="Custodian" candidates={list.custodians}
       onSelect={value => { setCustodian(value); setConfirmed(false); }} />
     <Assignee label="Reviewer" candidates={list.reviewers}
@@ -47,15 +82,32 @@ function CreateReferenceForm({ list, onCreate }: {
   </form>;
 }
 
-function ReviewForm({ onRecord }: { onRecord: (body: object) => void }) {
+function MappingForm({ codes, onConfirm }: { codes: RequirementCode[]; onConfirm: (fields: object) => void }) {
+  const [selected, setSelected] = useState<RequirementCode[]>([]);
+  const ready = !codes.length || selected.length > 0;
+  return <form className="reference-actions" onSubmit={event => {
+    event.preventDefault();
+    if (ready) onConfirm(selected.length ? { requirementCodes: selected } : {});
+  }}>
+    <RequirementChoices title="Classify this reference once before confirmation" codes={codes}
+      selected={selected} onChange={setSelected} />
+    <label><input type="checkbox" required /> I confirmed exactly one matching retained version in the customer workspace.</label>
+    <button type="submit" disabled={!ready}>Confirm mapping</button>
+  </form>;
+}
+
+function ReviewForm({ codes, onRecord }: { codes: RequirementCode[]; onRecord: (body: object) => void }) {
+  const [accepted, setAccepted] = useState<RequirementCode[]>([]);
   const [outcome, setOutcome] = useState("");
+  const needsSelection = outcome === "Reviewed" && codes.length > 0 && !accepted.length;
   return <form className="reference-actions" onSubmit={event => {
     event.preventDefault();
     const reviewDueAt = new FormData(event.currentTarget).get("due");
-    onRecord({ outcome, reviewDueAt });
+    if (!needsSelection) onRecord({ outcome, reviewDueAt,
+      ...(outcome === "Reviewed" && accepted.length ? { acceptedRequirementCodes: accepted } : {}) });
   }}>
     <label>Review outcome
-      <select required value={outcome} onChange={event => setOutcome(event.target.value)}>
+      <select required value={outcome} onChange={event => { setOutcome(event.target.value); setAccepted([]); }}>
         <option value="" disabled>Select an outcome</option>
         <option value="Reviewed">Reviewed</option>
         <option value="NeedsAttention">Needs attention</option>
@@ -63,7 +115,9 @@ function ReviewForm({ onRecord }: { onRecord: (body: object) => void }) {
       </select>
     </label>
     {outcome === "Reviewed" && <label>Next review date (future UTC date)<input type="date" name="due" required /></label>}
-    <button type="submit">Record review</button>
+    {outcome === "Reviewed" && <RequirementChoices title="Accept only the requirements this evidence satisfies"
+      codes={codes} selected={accepted} onChange={setAccepted} />}
+    <button type="submit" disabled={needsSelection}>Record review</button>
   </form>;
 }
 
@@ -104,11 +158,15 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
 
   useEffect(() => {
     if (!list) return;
-    const expires = Date.parse(list.policyExpiresAt);
+    const policyExpiry = Date.parse(list.policyExpiresAt);
+    const expires = list.items.reduce((deadline, item) =>
+      item.acceptedRequirementCodes.length && item.reviewDueAt
+        ? Math.min(deadline, Date.parse(item.reviewDueAt)) : deadline, policyExpiry);
     function schedule(): number {
       return window.setTimeout(() => {
         if (Date.now() < expires) timer = schedule();
-        else reset("Policy expired. Reload to check access.");
+        else reset(expires < policyExpiry ? "Review due. Reload to check current coverage." :
+          "Policy expired. Reload to check access.");
       }, Math.min(2_000_000_000, expires - Date.now()));
     }
     let timer = schedule();
@@ -211,19 +269,25 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
     </div>
     {list && <fieldset key={list.policyBinding} disabled={busy}>
       <legend>{list.mode === "ManualLookup" ? "Manual lookup" : "Approved customer portal"}</legend>
+      <CoverageSummary list={list} />
       {list.canCreate && <CreateReferenceForm key={formKey} list={list}
-        onCreate={(custodianMembershipId, reviewerMembershipId) => {
+        onCreate={(custodianMembershipId, reviewerMembershipId, requirementCodes) => {
           if (custodianMembershipId === reviewerMembershipId) {
             setMessage("Select different people for custody and review.");
             return;
           }
-          void run({ fields: { custodianMembershipId, reviewerMembershipId } });
+          void run({ fields: { custodianMembershipId, reviewerMembershipId,
+            ...(requirementCodes.length ? { requirementCodes } : {}) } });
         }} />}
       {!list.items.length && <p>No external references for this obligation.</p>}
       {list.items.map((item, index) => <article key={item.id + ":" + item.revision}>
         <h4>Reference {index + 1} · {item.state.replace(/([a-z])([A-Z])/g, "$1 $2")}</h4>
         <p>Custodian · {list.custodians.find(c => c.membershipId === item.custodianMembershipId)?.displayName ?? item.custodianMembershipId}
           <br />Reviewer · {list.reviewers.find(c => c.membershipId === item.reviewerMembershipId)?.displayName ?? item.reviewerMembershipId}</p>
+        <p>Requirements · {item.requirementCodes.map(code => requirementLabels[code]).join(", ") ||
+          (item.state === "ReissueRequired" ? "Unavailable" : "Unclassified")}</p>
+        {item.acceptedRequirementCodes.length > 0 &&
+          <p>Currently accepted · {item.acceptedRequirementCodes.map(code => requirementLabels[code]).join(", ")}</p>}
         {item.reviewDueAt && <p>Review due {item.reviewDueAt} UTC</p>}
         {item.state === "ReissueRequired" && <p>An assignment is no longer valid. Retire this reference and request a new one.</p>}
         {item.canReveal && <p>{list.mode === "ManualLookup"
@@ -253,14 +317,9 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
           <button type="button" onClick={() => void run({ item, command: "retire" })}>Confirm retirement</button>
           <button type="button" onClick={() => setRetiring(undefined)}>Cancel</button>
         </div>}
-        {item.canConfirmMapping && <form className="reference-actions" onSubmit={event => {
-          event.preventDefault();
-          void run({ item, command: "confirm-mapping" });
-        }}>
-          <label><input type="checkbox" required /> I confirmed exactly one matching retained version in the customer workspace.</label>
-          <button type="submit">Confirm mapping</button>
-        </form>}
-        {item.canReview && <ReviewForm onRecord={fields => void run({ item, command: "review", fields })} />}
+        {item.canConfirmMapping && <MappingForm codes={item.requirementCodes.length ? [] : list.coverage.map(row => row.requirementCode)}
+          onConfirm={fields => void run({ item, command: "confirm-mapping", fields })} />}
+        {item.canReview && <ReviewForm codes={item.requirementCodes} onRecord={fields => void run({ item, command: "review", fields })} />}
       </article>)}
     </fieldset>}
   </section>;

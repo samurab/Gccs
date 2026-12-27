@@ -74,6 +74,10 @@ public sealed class ExternalReferencePostgresTests
         Assert.Null(await Read());
         await tx.RollbackToSavepointAsync("protected");
         Assert.Equal(original, await Read());
+        await db.Database.ExecuteSqlRawAsync(
+            "ALTER TABLE gccs.external_references DISABLE TRIGGER guard_reference_requirements");
+        Assert.Null(await Read());
+        await tx.RollbackToSavepointAsync("protected");
         await Append(null, "Disabled");
         Assert.Null(await Read());
         await Append(null, "Enabled");
@@ -146,7 +150,33 @@ public sealed class ExternalReferencePostgresTests
         await Rejected(row with { ContractClauseId = siblingClause.Id }, PostgresErrorCodes.ForeignKeyViolation);
         await Rejected(row with { TenantId = other.Id }, PostgresErrorCodes.ForeignKeyViolation);
         await Rejected(row with { ReviewerMembershipId = custodian.Id }, PostgresErrorCodes.CheckViolation);
+        await Rejected(row with { AssignedRequirements = 32 }, PostgresErrorCodes.CheckViolation);
+        await Rejected(row with { AssignedRequirements = 1, AcceptedRequirements = 1 }, PostgresErrorCodes.RaiseException);
         await repository.SaveAsync(row, null, default);
+        await tx.CreateSavepointAsync("before_classification");
+        // The old application omits the two new fields during a rolling upgrade.
+        var legacyId = Guid.NewGuid();
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO gccs.external_references
+                (id, tenant_id, contract_id, contract_clause_id, obligation_id, custodian_membership_id,
+                 reviewer_membership_id, code, state, policy_binding, revision, created_at, created_by,
+                 updated_at, updated_by, request_id)
+            SELECT {legacyId}, tenant_id, contract_id, contract_clause_id, obligation_id, custodian_membership_id,
+                reviewer_membership_id, {Guid.NewGuid()}, state, policy_binding, revision, created_at, created_by,
+                updated_at, updated_by, {Guid.NewGuid()} FROM gccs.external_references WHERE id = {row.Id}
+            """);
+        Assert.True(await repository.FindAsync(legacyId, default) is { AssignedRequirements: 0, AcceptedRequirements: 0 });
+        var classified = row with { Id = Guid.NewGuid(), Code = Guid.NewGuid(), RequestId = Guid.NewGuid(),
+            AssignedRequirements = 1 };
+        await repository.SaveAsync(classified, null, default);
+        await tx.CreateSavepointAsync("assignment");
+        await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlAsync(
+            $"UPDATE gccs.external_references SET assigned_requirements = 2, revision = 2 WHERE id = {classified.Id}"));
+        await tx.RollbackToSavepointAsync("assignment");
+        await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlAsync(
+            $"UPDATE gccs.external_references SET state = 'Reviewed', outcome = 'Reviewed', due_at = CURRENT_DATE + 1, accepted_requirements = 2, revision = 2 WHERE id = {classified.Id}"));
+        await tx.RollbackToSavepointAsync("before_classification");
+        db.ChangeTracker.Clear();
         Assert.Empty(await repository.ListAsync(siblingClause.Id, obligation.Id, default));
         await Rejected(row with { Id = Guid.NewGuid(), RequestId = Guid.NewGuid() }, PostgresErrorCodes.UniqueViolation);
         await Assert.ThrowsAsync<ApplicationConcurrencyException>(() =>
