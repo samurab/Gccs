@@ -1,3 +1,4 @@
+import { runReportRequest } from "./lib/reportRetry";
 import { CustomerHeldEvidence } from "./CustomerHeldEvidence";
 import {
   Archive,
@@ -793,7 +794,6 @@ export function App() {
   const [subcontractorDetailMessage, setSubcontractorDetailMessage] = useState("");
   const [reportStatus, setReportStatus] = useState<"idle" | "loading" | "ready" | "failed">("idle");
   const [reportMessage, setReportMessage] = useState("");
-  const pendingReports = useRef(new Map<string, { fingerprint: string; key: string }>());
   const [notificationPreferenceStatus, setNotificationPreferenceStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [notificationPreferenceMessage, setNotificationPreferenceMessage] = useState("");
   const [tenantModeStatus, setTenantModeStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
@@ -2469,13 +2469,7 @@ export function App() {
     inputs: unknown,
     send: (key: string) => Promise<ApiMutationResult<T>>
   ) {
-    const fingerprint = JSON.stringify([access.tenantId, access.userId, workflowClassification, inputs]);
-    const previous = pendingReports.current.get(kind);
-    const pending = previous?.fingerprint === fingerprint ? previous : { fingerprint, key: crypto.randomUUID() };
-    pendingReports.current.set(kind, pending);
-    const result = await send(pending.key);
-    if (result.data && pendingReports.current.get(kind) === pending) pendingReports.current.delete(kind);
-    return result;
+    return runReportRequest([access.tenantId, access.userId, kind, workflowClassification, inputs], send);
   }
 
   async function handleComplianceReportGenerate() {

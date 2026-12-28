@@ -110,6 +110,7 @@ public sealed class ClassifiedContentHistoryTests
     private HttpRequestMessage Request(HttpMethod method, string path, string permission, object? body = null, Guid? other = null)
     {
         var request = new HttpRequestMessage(method, path);
+        ClassifiedWorkflowTestData.AddReportKey(request);
         request.Headers.Add("X-Gccs-Dev-Auth", "true"); request.Headers.Add("X-Gccs-Dev-Tenant", (other ?? tenant).ToString());
         request.Headers.Add("X-Gccs-Dev-User", user.ToString()); request.Headers.Add("X-Gccs-Dev-Permissions", permission);
         if (body is not null) request.Content = JsonContent.Create(body);

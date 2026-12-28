@@ -11,6 +11,8 @@ internal static class ReportGeneration
         where T : IReplayableReport?
     {
         string? key = null;
+        var requireKey = context.RequestServices.GetRequiredService<IConfiguration>()
+            .GetValue<bool>("Reports:RequireIdempotencyKey");
         if (context.Request.Headers.TryGetValue("Idempotency-Key", out var values))
         {
             key = values.Count == 1 ? values[0] : null;
@@ -18,6 +20,12 @@ internal static class ReportGeneration
                 return ApiProblemDetails.Create(context, "Invalid idempotency key",
                     "Supply one Idempotency-Key with 1 to 128 visible ASCII characters excluding commas.",
                     StatusCodes.Status400BadRequest, "invalid_idempotency_key");
+        }
+        else if (requireKey)
+        {
+            return ApiProblemDetails.Create(context, "Missing idempotency key",
+                "Supply an Idempotency-Key for this report and reuse it for retries.",
+                StatusCodes.Status400BadRequest, "idempotency_key_required");
         }
 
         try

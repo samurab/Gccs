@@ -3735,15 +3735,7 @@ paths:
           schema:
             type: string
             format: uuid
-        - name: Idempotency-Key
-          in: header
-          required: false
-          description: >
-            Send a new opaque key for each intended snapshot. Repeat the same key for network retries.
-            Keys are scoped to tenant and report type. Reuse with a different actor, assessment,
-            classification, evidence visibility or AI output returns a conflict.
-            Omitting the key creates a new snapshot on every successful request.
-          schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[\x21-\x2B\x2D-\x7E]+$' }
+        - $ref: "#/components/parameters/ReportOperationKey"
       description: >
         Generates a tenant-scoped CMMC readiness report snapshot for the selected
         assessment. Evidence links are included only when the caller also has
@@ -4725,7 +4717,9 @@ components:
         Send an opaque key per intended snapshot. Retry the same request as the same user
         with that key to recover the result after response loss. Scope is tenant and report type.
         A changed actor or changed inputs conflict. Current authorization and data policy apply.
-        Omitting the key creates a new report on every successful request.
+        When Reports:RequireIdempotencyKey is enabled, omitting the key returns HTTP 400
+        (idempotency_key_required). In compatibility mode each successful unkeyed
+        submission creates an independent snapshot.
       schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[\x21-\x2B\x2D-\x7E]+$' }
     ExternalReferenceId:
       name: internalId

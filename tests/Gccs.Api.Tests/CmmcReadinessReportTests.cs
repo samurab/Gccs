@@ -106,6 +106,64 @@ public sealed class CmmcReadinessReportTests : IClassFixture<WebApplicationFacto
             audit.EntityType == "Report" && audit.Action == AuditAction.Created && audit.MetadataJson.Contains("CmmcReadiness", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task Compatibility_setting_preserves_independent_unkeyed_snapshots()
+    {
+        var ids = StoryIds.ForCase("legacy-reports");
+        await using var host = CreateFactory("legacy-reports", db => SeedScenario(db, ids));
+        await using var legacy = host.WithWebHostBuilder(builder =>
+            builder.UseSetting("Reports:RequireIdempotencyKey", "false"));
+        using var client = legacy.CreateClient();
+        var actor = Guid.NewGuid();
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var request = CreateRequest<object?>(HttpMethod.Post, "/api/reports/compliance-status",
+                null, ids.TenantId, Permission.ManageReports);
+            request.Headers.Remove("Idempotency-Key");
+            request.Headers.Remove("X-Gccs-Dev-User");
+            request.Headers.Add("X-Gccs-Dev-User", actor.ToString());
+            using var response = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            Assert.False(response.Headers.Contains("Idempotency-Replayed"));
+        }
+        using var scope = legacy.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        Assert.Equal(2, await db.Reports.CountAsync(x => x.IdempotencyKey == null));
+    }
+
+    [Theory]
+    [InlineData("compliance-status")]
+    [InlineData("cmmc-readiness")]
+    [InlineData("subcontractor-compliance")]
+    [InlineData("labor-compliance")]
+    [InlineData("evidence-packages")]
+    public async Task Strict_generation_rejects_missing_key_before_writing(string route)
+    {
+        var ids = StoryIds.ForCase(route);
+        await using var host = CreateFactory($"strict-{route}", db => SeedScenario(db, ids));
+        await using var strict = host.WithWebHostBuilder(builder =>
+            builder.UseSetting("Reports:RequireIdempotencyKey", "true"));
+        using var client = strict.CreateClient();
+        var query = route == "cmmc-readiness" ? $"?assessmentId={ids.AssessmentId}" : "";
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var request = CreateRequest(HttpMethod.Post, $"/api/reports/{route}{query}",
+                new { classification = new { classification = "Unclassified" }, controlIds = new[] { "AC.L1-3.1.1" } },
+                ids.TenantId, Permission.ManageReports);
+            request.Headers.Remove("Idempotency-Key");
+            using var response = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Contains("idempotency_key_required", await response.Content.ReadAsStringAsync());
+        }
+
+        using var scope = strict.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        Assert.False(await db.Reports.AnyAsync());
+        Assert.False(await db.ReportExports.AnyAsync());
+        Assert.False(await db.AuditLogEntries.AnyAsync(x => x.EntityType == "Report"));
+        Assert.False(await db.ContentClassificationHistory.AnyAsync(x => x.EntityType == "Report"));
+    }
+
     [Theory]
     [InlineData("compliance-status")]
     [InlineData("subcontractor-compliance")]
@@ -130,6 +188,7 @@ public sealed class CmmcReadinessReportTests : IClassFixture<WebApplicationFacto
                 ids.TenantId, permission);
             request.Headers.Remove("X-Gccs-Dev-User");
             request.Headers.Add("X-Gccs-Dev-User", user.ToString());
+            request.Headers.Remove("Idempotency-Key");
             request.Headers.Add("Idempotency-Key", key);
             return await client.SendAsync(request);
         }
@@ -178,6 +237,7 @@ public sealed class CmmcReadinessReportTests : IClassFixture<WebApplicationFacto
                 $"/api/reports/cmmc-readiness?assessmentId={ids.AssessmentId}", null, ids.TenantId, permissions);
             request.Headers.Remove("X-Gccs-Dev-User");
             request.Headers.Add("X-Gccs-Dev-User", user.ToString());
+            request.Headers.Remove("Idempotency-Key");
             request.Headers.Add("Idempotency-Key", operation);
             return await client.SendAsync(request);
         }

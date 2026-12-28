@@ -41,7 +41,7 @@ for (const persona of readOnlyPersonas) {
     };
     await acknowledgeCurrentNotice(request, apiURL, setupHeaders, "ReportGeneration");
     const setupReportResponse = await request.post(`${apiURL}/api/reports/compliance-status`, {
-      headers: setupHeaders,
+      headers: { ...setupHeaders, "Idempotency-Key": crypto.randomUUID() },
       data: { classification: { classification: "Unclassified" } }
     });
     expect(setupReportResponse.status()).toBe(201);
@@ -155,7 +155,7 @@ test("report history sees a second session's snapshot without creating another r
   await page.goto("/app#/reports");
   expect((await initial).status()).toBe(200);
   const result = await request.post(`${apiURL}/api/reports/cmmc-readiness?assessmentId=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1`, {
-    headers: admin, data: { classification: { classification: "Unclassified" } }
+    headers: { ...admin, "Idempotency-Key": crypto.randomUUID() }, data: { classification: { classification: "Unclassified" } }
   });
   expect(result.status()).toBe(201);
   const created = await result.json();
@@ -208,11 +208,14 @@ async function exerciseLostResponse(page: Page, endpoint: string, label: string)
     localStorage.setItem("gccs.developmentUserEmail", headers["X-Gccs-Dev-Email"]);
   }, admin);
   await page.goto("/app#/reports");
-  await page.getByLabel("Workflow classification", { exact: true }).selectOption("Unclassified");
-  if (label === "Generate package") {
-    const controls = page.getByRole("combobox", { name: "Control ID", exact: true });
-    await controls.selectOption({ index: 1 });
+  async function selectInputs() {
+    await page.getByLabel("Workflow classification", { exact: true }).selectOption("Unclassified");
+    if (label === "Generate package") {
+      const controls = page.getByRole("combobox", { name: "Control ID", exact: true });
+      await controls.selectOption({ index: 1 });
+    }
   }
+  await selectInputs();
   const button = page.getByRole("button", { name: label, exact: true });
   const attempts: { key: string; id: string; replay: string }[] = [];
   await page.route(endpoint, async route => {
@@ -228,6 +231,8 @@ async function exerciseLostResponse(page: Page, endpoint: string, label: string)
   });
   await button.dblclick();
   await expect(page.getByText("The API could not be reached.")).toBeVisible();
+  await page.reload();
+  await selectInputs();
   await button.click();
   const detail = page.getByLabel("Generated report detail");
   await expect(detail).toContainText(attempts[0].id);

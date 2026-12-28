@@ -58,6 +58,7 @@ public sealed class ClassifiedWorkflowTests
     private HttpRequestMessage Request(HttpMethod method, string path, object? body = null, Guid? tenantId = null, string permission = "ManageEvidence")
     {
         var request = new HttpRequestMessage(method, path);
+        ClassifiedWorkflowTestData.AddReportKey(request);
         request.Headers.Add("X-Gccs-Dev-Auth", "true"); request.Headers.Add("X-Gccs-Dev-Tenant", (tenantId ?? tenant).ToString());
         request.Headers.Add("X-Gccs-Dev-User", user.ToString()); request.Headers.Add("X-Gccs-Dev-Permissions", permission);
         if (body is not null) request.Content = JsonContent.Create(body);

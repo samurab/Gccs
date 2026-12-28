@@ -2,6 +2,22 @@
 
 The source-of-truth API contract is [`openapi.yaml`](openapi.yaml).
 
+## Retrying report generation
+
+**Implemented** for the six POST routes under `/api/reports/` that generate compliance status, CMMC readiness, SPRS readiness, subcontractor compliance, labor compliance and evidence packages.
+
+1. Create a random UUID for each intentional snapshot. Save it before sending the POST. Send it as the single `Idempotency-Key` header. Keep document details and user data out of the key.
+2. On a timeout or lost response, retry with the same key, tenant, user and inputs. A 201 response with `Idempotency-Replayed: true` identifies the saved snapshot. A 409 means the key conflicts with the submitted operation. Check history before creating a new operation.
+3. After a confirmed success, use a new key for a deliberate new snapshot. PDF requests already use the saved report ID and render version. They do not need this header.
+
+The browser stores a digest of the request scope and the random key in session storage until success. A same-tab reload can recover the operation when the user selects the same inputs again. The app does not restore notes or automatically resubmit. If storage is blocked, generation stops before sending. If the tab is closed, storage is cleared or an earlier request had no key, check report history before retrying.
+
+### Migration and rollback
+
+- Update existing API clients first, including retry middleware. Confirm that proxies forward the key unchanged and that a retry returns the original ID.
+- SPRS always requires a key. The other five routes default to compatibility mode, where every successful unkeyed POST creates a separate report. To enforce keys on those routes, set `Reports__RequireIdempotencyKey=true` on all API instances and restart them together. A missing key then returns HTTP 400 with `idempotency_key_required` before generation. Verify the rejected request leaves report and creation audit counts unchanged.
+- To restore legacy behavior, set `Reports__RequireIdempotencyKey=false` on all instances and restart. This restores duplicate risk for unkeyed requests. Keyed replays continue working. No database migration, record removal or backfill is needed.
+
 ## Scope
 
 The specification covers the MVP API for a No-CUI government contractor compliance SaaS:
