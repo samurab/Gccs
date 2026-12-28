@@ -73,6 +73,45 @@ BEGIN
             EXECUTE FUNCTION gccs.invalidate_external_reference_assignments();
     END IF;
 
+    -- Install on both new and previously protected databases. Never overwrite a partial guard.
+    IF NOT EXISTS (
+        SELECT FROM pg_catalog.pg_constraint
+        WHERE conrelid = 'gccs.external_references'::regclass
+            AND conname = 'ck_external_reference_requirements' AND contype = 'c' AND convalidated
+    ) THEN
+        RAISE EXCEPTION 'Apply the reference requirements migration before installing protections';
+    END IF;
+    IF to_regprocedure('gccs.guard_reference_requirements()') IS NULL THEN
+        CREATE FUNCTION gccs.guard_reference_requirements() RETURNS trigger
+        LANGUAGE plpgsql SET search_path = pg_catalog AS $body$
+        BEGIN
+            IF TG_OP = 'INSERT' THEN
+                IF NEW.accepted_requirements <> 0 OR
+                    (NEW.assigned_requirements <> 0 AND NEW.state <> 'PendingMapping') THEN
+                    RAISE EXCEPTION 'Invalid initial requirements';
+                END IF;
+            ELSIF OLD.assigned_requirements <> NEW.assigned_requirements AND
+                (OLD.assigned_requirements <> 0 OR NEW.state <> 'MappingConfirmed') THEN
+                RAISE EXCEPTION 'Invalid requirement reassignment';
+            END IF;
+            RETURN NEW;
+        END;
+        $body$;
+        CREATE TRIGGER guard_reference_requirements BEFORE INSERT OR UPDATE ON gccs.external_references
+            FOR EACH ROW EXECUTE FUNCTION gccs.guard_reference_requirements();
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM pg_catalog.pg_trigger
+        WHERE tgrelid = 'gccs.external_references'::regclass
+            AND tgname = 'guard_reference_requirements'
+            AND tgfoid = to_regprocedure('gccs.guard_reference_requirements()')
+            AND tgenabled IN ('O', 'A') AND NOT tgisinternal
+            AND tgtype = 23 -- BEFORE INSERT OR UPDATE FOR EACH ROW
+            AND tgqual IS NULL AND tgattr = ''::int2vector
+    ) THEN
+        RAISE EXCEPTION 'Incomplete reference requirement protections';
+    END IF;
+
     IF to_regprocedure('gccs.external_reference_protections_ready()') IS NULL THEN
         CREATE FUNCTION gccs.external_reference_protections_ready() RETURNS boolean
         LANGUAGE sql STABLE SET search_path = pg_catalog AS $check$

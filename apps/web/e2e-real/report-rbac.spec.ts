@@ -173,12 +173,23 @@ test("report history sees a second session's snapshot without creating another r
   expect(writes).toEqual([]);
 });
 
+// Keep the reload-heavy retry scenarios separate from the shared Alpha setup
+// traffic. Use the same seeded Beta administrator for every attempt and replay.
+const retryTenantId = "11111111-1111-1111-1111-111111111112";
+const retryAdmin = {
+  ...admin,
+  "X-Gccs-Dev-Tenant": retryTenantId,
+  "X-Gccs-Tenant": retryTenantId,
+  "X-Gccs-Dev-User": "22222222-2222-2222-2222-222222222232",
+  "X-Gccs-Dev-Email": "beta.tenantadmin@gccs.local"
+};
+
 test("CMMC retries after a lost response and parallel sends reuse one snapshot per operation", async ({ page, request }) => {
-  await acknowledgeCurrentNotice(request, apiURL, admin, "ReportGeneration");
-  const endpoint = `${apiURL}/api/reports/cmmc-readiness?assessmentId=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1`;
+  await acknowledgeCurrentNotice(request, apiURL, retryAdmin, "ReportGeneration");
+  const endpoint = `${apiURL}/api/reports/cmmc-readiness?assessmentId=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1`;
   const key = crypto.randomUUID();
   const send = () => request.post(endpoint, {
-    headers: { ...admin, "Idempotency-Key": key },
+    headers: { ...retryAdmin, "Idempotency-Key": key },
     data: { classification: { classification: "Unclassified" } }
   });
   const concurrent = await Promise.all([send(), send(), send()]);
@@ -196,7 +207,7 @@ for (const [route, label] of [
   ["evidence-packages", "Generate package"]
 ]) {
   test(route + " recovers the same snapshot after a lost response", async ({ page, request }) => {
-    await acknowledgeCurrentNotice(request, apiURL, admin, "ReportGeneration");
+    await acknowledgeCurrentNotice(request, apiURL, retryAdmin, "ReportGeneration");
     await exerciseLostResponse(page, apiURL + "/api/reports/" + route, label);
   });
 }
@@ -207,7 +218,7 @@ async function exerciseLostResponse(page: Page, endpoint: string, label: string)
     localStorage.setItem("gccs.developmentRole", headers["X-Gccs-Dev-Role"]);
     localStorage.setItem("gccs.developmentUserId", headers["X-Gccs-Dev-User"]);
     localStorage.setItem("gccs.developmentUserEmail", headers["X-Gccs-Dev-Email"]);
-  }, admin);
+  }, retryAdmin);
   await page.goto("/app#/reports");
   async function selectInputs() {
     await page.getByLabel("Workflow classification", { exact: true }).selectOption("Unclassified");
@@ -221,6 +232,7 @@ async function exerciseLostResponse(page: Page, endpoint: string, label: string)
   const attempts: { key: string; id: string; replay: string }[] = [];
   await page.route(endpoint, async route => {
     const response = await route.fetch();
+    expect(response.status(), `Report generation returned HTTP ${response.status()}`).toBe(201);
     const report = await response.json();
     attempts.push({
       key: route.request().headers()["idempotency-key"], id: report.id,

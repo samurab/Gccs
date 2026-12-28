@@ -77,6 +77,11 @@ public sealed class ExternalReferencePostgresTests
         await db.Database.ExecuteSqlRawAsync(
             "ALTER TABLE gccs.external_references DISABLE TRIGGER guard_reference_requirements");
         Assert.Null(await Read());
+        var installer = await File.ReadAllTextAsync(
+            Path.Combine(AppContext.BaseDirectory, "customer-held-reference-protections.sql"));
+        var rejected = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlRawAsync(installer));
+        Assert.Equal(PostgresErrorCodes.RaiseException, rejected.SqlState);
+        Assert.Contains("Incomplete reference requirement protections", rejected.MessageText);
         await tx.RollbackToSavepointAsync("protected");
         await Append(null, "Disabled");
         Assert.Null(await Read());
