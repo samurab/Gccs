@@ -10,6 +10,8 @@ using Gccs.Domain.Common;
 using Gccs.Domain.Compliance;
 using Gccs.Domain.Evidence;
 using Gccs.Domain.Reports;
+using Gccs.Domain.Identity;
+using Gccs.Domain.Tenancy;
 using Gccs.Domain.Vendors;
 using Gccs.Infrastructure.Persistence;
 using Gccs.Infrastructure.Common;
@@ -60,6 +62,31 @@ public sealed class EfReportRepository(
                     report.CurrentClassification != null ? report.CurrentClassification.ClassificationIsApprovedDemoContent : report.ClassificationIsApprovedDemoContent) })
             .ToArrayAsync(cancellationToken);
 
+    private async Task<bool> CanReadSnapshotAsync(ReportType type, string json, CancellationToken ct)
+    {
+        if (type != ReportType.LaborCompliance || tenantContext.CanViewSensitiveEmployeeData) return true;
+        // Older or malformed snapshots cannot be assumed to exclude employee details.
+        try
+        {
+            using var snapshot = JsonDocument.Parse(json);
+            if (snapshot.RootElement.ValueKind == JsonValueKind.Object &&
+                snapshot.RootElement.TryGetProperty("includesSensitiveEmployeeData", out var included) &&
+                included.ValueKind == JsonValueKind.False) return true;
+        }
+        catch (JsonException) { return false; }
+        if (!tenantContext.IsBackgroundOperation) return false;
+
+        // A PDF worker has no HTTP principal. Recheck the requesting member before rendering.
+        var role = await dbContext.TenantMemberships.AsNoTracking()
+            .Where(x => x.TenantId == tenantContext.TenantId && x.UserId == tenantContext.UserId &&
+                x.Status == MembershipStatus.Active && x.User != null && x.User.Status == UserStatus.Active &&
+                x.Tenant != null && (x.Tenant.Status == TenantStatus.Active || x.Tenant.Status == TenantStatus.Trialing))
+            .Select(x => x.RoleName).SingleOrDefaultAsync(ct);
+        if (!RoleCatalog.TryNormalizeRoleName(role, out var name)) return false;
+        var permissions = RoleCatalog.GetPermissions(name);
+        return permissions.Contains(Permission.ViewSensitiveEmployeeData) && permissions.Contains(Permission.ExportReports);
+    }
+
     public async Task<ReportArtifactDetailDto?> GetReportArtifactAsync(
         Guid reportId,
         CancellationToken cancellationToken = default)
@@ -97,7 +124,7 @@ public sealed class EfReportRepository(
                     candidate.CurrentClassification != null ? candidate.CurrentClassification.ClassificationIsApprovedDemoContent : candidate.ClassificationIsApprovedDemoContent)
             })
             .SingleOrDefaultAsync(cancellationToken);
-        if (report is null)
+        if (report is null || !await CanReadSnapshotAsync(report.Type, report.SnapshotJson, cancellationToken))
         {
             return null;
         }
@@ -144,7 +171,7 @@ public sealed class EfReportRepository(
                  candidate.Type == ReportType.SubcontractorCompliance ||
                  candidate.Type == ReportType.LaborCompliance),
             cancellationToken);
-        if (report is null)
+        if (report is null || !await CanReadSnapshotAsync(report.Type, report.SnapshotJson, cancellationToken))
         {
             return null;
         }
@@ -307,6 +334,9 @@ public sealed class EfReportRepository(
         CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
         ReportRequestIdentity? identity = null)
     {
+        var contractIds = NormalizeGuids(request.ContractIds);
+        var subcontractorIds = NormalizeGuids(request.SubcontractorIds);
+        await VerifyScopeAsync(contractIds, subcontractorIds, cancellationToken);
         var existing = await FindReplayAsync(ReportType.PrimeEvidencePackage, actorUserId, identity, cancellationToken, classification);
         if (existing is not null)
         {
@@ -317,9 +347,7 @@ public sealed class EfReportRepository(
 
         var generatedAt = DateTimeOffset.UtcNow;
         var obligationIds = NormalizeStrings(request.ObligationIds);
-        var contractIds = NormalizeGuids(request.ContractIds);
         var controlIds = NormalizeStrings(request.ControlIds);
-        var subcontractorIds = NormalizeGuids(request.SubcontractorIds);
         var allowedStatuses = includeDraftOrRejectedEvidence
             ? new[] { EvidenceStatus.Approved, EvidenceStatus.Draft, EvidenceStatus.Rejected }
             : [EvidenceStatus.Approved];
@@ -462,6 +490,8 @@ public sealed class EfReportRepository(
         CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
         ReportRequestIdentity? identity = null)
     {
+        if (contractId.HasValue)
+            await VerifyScopeAsync([contractId.Value], [], cancellationToken);
         var existing = await FindReplayAsync(ReportType.SubcontractorCompliance, actorUserId, identity, cancellationToken);
         if (existing is not null)
         {
@@ -1533,6 +1563,16 @@ public sealed class EfReportRepository(
         {
             return [];
         }
+    }
+
+    private async Task VerifyScopeAsync(IReadOnlyList<Guid> contracts, IReadOnlyList<Guid> suppliers, CancellationToken ct)
+    {
+        if (contracts.Count > 0 && await dbContext.Contracts.CountAsync(
+                x => x.TenantId == tenantContext.TenantId && contracts.Contains(x.Id), ct) != contracts.Count)
+            throw new ReportScopeNotFoundException();
+        if (suppliers.Count > 0 && await dbContext.Subcontractors.CountAsync(
+                x => x.TenantId == tenantContext.TenantId && suppliers.Contains(x.Id), ct) != suppliers.Count)
+            throw new ReportScopeNotFoundException();
     }
 
     private static IReadOnlyList<string> NormalizeStrings(IEnumerable<string>? values) =>

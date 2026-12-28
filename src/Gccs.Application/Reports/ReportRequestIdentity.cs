@@ -15,5 +15,7 @@ public interface IReplayableReport
     bool IsReplay { get; }
 }
 
+public sealed class ReportScopeNotFoundException : Exception;
+
 public sealed class ReportRequestConflictException() : InvalidOperationException(
     "The idempotency key was already used for a different report request.");

@@ -8,3 +8,12 @@ regexes = [
   '''^Z2Njcy1sb2NhbC1kZXYtc3RvcmFnZS1rZXktMDEyMzQ1Njc4OWFiY2RlZg==$''',
   '''^sprs-operation-123$'''
 ]
+
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "Public demo report operation identifier for retries of one synthetic snapshot"
+condition = "AND"
+paths = ['''^marketing/demo-video/scripts/seed-demo\.ts$''']
+regexTarget = "secret"
+regexes = ['''^70cb0a73-b013-4cb2-b8e2-b6a02c62f238$''']

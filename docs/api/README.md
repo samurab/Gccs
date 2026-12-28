@@ -19,6 +19,12 @@ The browser stores a digest of the request scope and the random key in session s
 3. If an older integration needs a temporary rollback, set `Reports__RequireIdempotencyKey=false` on every API instance and restart them together. This restores the former behavior for the five previously optional routes. Each successful unkeyed submission can create another snapshot. SPRS still requires a key. Keyed retries continue to work.
 4. After updating the integration, remove the override or set it to `true` and restart all instances together. Repeat both the missing-key and keyed retry checks. No database migration, record deletion or backfill is needed.
 
+## Report access checks
+
+Evidence packages and subcontractor reports return HTTP 404 for missing or foreign contract or supplier IDs. An empty package scope, including a scope reduced to blank strings or empty UUIDs, returns HTTP 400. Submit a single key without commas for SPRS, including when using the legacy rollback setting.
+
+Labor snapshots generated with sensitive employee details require current `ViewSensitiveEmployeeData` permission in addition to the normal action permission for detail, archive, restore, PDF requests, export status and download. Missing snapshot access returns HTTP 404. Background rendering checks the requesting user's active tenant membership and role before processing these snapshots. History listings do not include the snapshot.
+
 ## Scope
 
 The specification covers the MVP API for a No-CUI government contractor compliance SaaS:

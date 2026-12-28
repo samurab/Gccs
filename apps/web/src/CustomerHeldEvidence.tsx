@@ -129,11 +129,13 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
   const [disclosure, setDisclosure] = useState<Disclosure>();
   const [retiring, setRetiring] = useState<string>();
   const request = useRef<AbortController | null>(null);
+  const polling = useRef<AbortController | null>(null);
   const status = useRef<HTMLParagraphElement>(null);
   const transient = useRef<HTMLDivElement>(null);
   const lastTrigger = useRef<HTMLElement | null>(null);
 
   const reset = useCallback((reason: string) => {
+    polling.current?.abort();
     request.current?.abort();
     request.current = null;
     setBusy(false);
@@ -150,6 +152,7 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
     events.forEach(type => window.addEventListener(type, close));
     document.addEventListener("visibilitychange", hide);
     return () => {
+      polling.current?.abort();
       request.current?.abort();
       events.forEach(type => window.removeEventListener(type, close));
       document.removeEventListener("visibilitychange", hide);
@@ -185,15 +188,22 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
   }, [disclosure]);
 
   // A separate reviewer or custodian window may have changed the current revision.
-  const refreshOnFocus = useEffectEvent(() => {
-    if (list && !document.hidden && !request.current) void run({ background: true });
+  const refreshVisible = useEffectEvent(() => {
+    if (list && !document.hidden && !request.current && !polling.current && !disclosure && !retiring)
+      void run({ background: true });
   });
 
+  const watching = Boolean(list);
   useEffect(() => {
-    const refresh = () => refreshOnFocus();
+    if (!watching) return;
+    const refresh = () => refreshVisible();
     window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, []);
+    const interval = window.setInterval(refresh, 5000);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [watching]);
 
   async function run({ item, command, fields, background = false }: {
     item?: Reference; command?: Command; fields?: object; background?: boolean;
@@ -202,13 +212,21 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
     if (list && Date.parse(list.policyExpiresAt) <= Date.now()) return reset("Policy expired. Reload to check access.");
     const controller = new AbortController();
     const { signal } = controller;
-    request.current = controller;
-    lastTrigger.current = document.activeElement as HTMLElement;
-    setDisclosure(undefined);
-    setRetiring(undefined);
-    setBusy(true);
-    setMessage("Loading customer-held evidence…");
-    const timer = window.setTimeout(() => reset("Request timed out. Reload to check the current state."), 15000);
+    if (background) {
+      polling.current = controller;
+    } else {
+      // A read in progress must never swallow an explicit user action.
+      polling.current?.abort();
+      request.current = controller;
+      lastTrigger.current = document.activeElement as HTMLElement;
+      setDisclosure(undefined);
+      setRetiring(undefined);
+      setBusy(true);
+      setMessage("Loading customer-held evidence…");
+    }
+    const timer = window.setTimeout(() => {
+      if (!signal.aborted) reset("Request timed out. Reload to check the current state.");
+    }, 15000);
     try {
       if (list && (fields || item)) {
         const result = await requestReference(item ? `/api/external-references/${item.id}/${command}` : path, signal, {
@@ -234,6 +252,7 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
       }
       const next = parseList(await requestReference(path, signal));
       if (signal.aborted) return;
+      if (background && JSON.stringify(list) === JSON.stringify(next)) return;
       setList(next);
       setMessage(item || fields ? "Reference updated." : "References loaded.");
       if (!background) status.current?.focus();
@@ -245,6 +264,7 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
       if (!background) status.current?.focus();
     } finally {
       window.clearTimeout(timer);
+      if (polling.current === controller) polling.current = null;
       if (request.current === controller) {
         request.current = null;
         setBusy(false);
@@ -299,6 +319,7 @@ export function CustomerHeldEvidence({ contractClauseId, obligationId }: { contr
             <button type="button" onClick={() => void run({ item, command: "prepare-portal" })}>Open customer portal</button>}
           {item.canRetire && <button type="button" onClick={() => {
             setDisclosure(undefined);
+            polling.current?.abort();
             setRetiring(item.id);
           }}>Retire</button>}
         </div>

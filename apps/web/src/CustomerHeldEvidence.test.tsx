@@ -177,6 +177,41 @@ it("refreshes an open reviewer panel on window focus and removes retired actions
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
+it("refreshes a visible panel without focus and stops after close", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  await show();
+  const retired = { ...item, revision: 2, state: "Retired", canReveal: false, canConfirmMapping: false, canRetire: false };
+  fetchMock.mockResolvedValueOnce(Response.json({ ...list, items: [retired] }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(screen.getByText(/Reference 1 · Retired/)).toBeVisible();
+  expect(screen.queryByText("Retire")).toBeNull();
+  fireEvent.click(screen.getByText("Close references"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it("gives explicit actions priority over polling and ignores the late read", async () => {
+  await show();
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  fetchMock.mockReturnValueOnce(pending);
+  await act(async () => { fireEvent.focus(window); });
+  const readSignal = fetchMock.mock.calls[1][1]?.signal;
+  fetchMock.mockResolvedValueOnce(Response.json({ code }));
+  fireEvent.click(screen.getByText("Show reference ID"));
+  expect(await screen.findByText(code)).toBeVisible();
+  expect(readSignal?.aborted).toBe(true);
+  await act(async () => { finish(Response.json({ ...list, items: [] })); });
+  fireEvent.focus(window);
+  expect(screen.getByText(code)).toBeVisible();
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  fireEvent.click(screen.getByText("Dismiss"));
+  fireEvent.click(screen.getByText("Retire"));
+  fireEvent.focus(window);
+  expect(screen.getByText("Confirm retirement")).toBeVisible();
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+});
+
 it("requires deliberate confirmation for another active assignment to the same pair", async () => {
   await show();
   fireEvent.change(screen.getByLabelText("Custodian"), { target: { value: custodianMembershipId } });

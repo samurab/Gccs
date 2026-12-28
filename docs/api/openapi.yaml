@@ -3542,6 +3542,7 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/reports/evidence-packages/{reportId}:
     parameters:
@@ -3779,8 +3780,8 @@ paths:
         - name: Idempotency-Key
           in: header
           required: true
-          description: Tenant-scoped operation key. The same actor and inputs replay the original report after current policy checks. A different actor or input returns a conflict.
-          schema: { type: string, minLength: 1, maxLength: 128 }
+          description: Single tenant-scoped operation key without commas. The same actor and inputs replay the original report after current policy checks. A different actor or input returns a conflict.
+          schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[^,]+$' }
       description: >
         Generates and persists a tenant-scoped leadership review snapshot. FeDril
         does not submit the score to SPRS. Generation requires report-management
@@ -3845,6 +3846,7 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/reports/labor-compliance:
     post:
@@ -3902,7 +3904,8 @@ paths:
     get:
       tags:
         - Reports
-      summary: Get report metadata
+      summary: Get report metadata and saved snapshot
+      description: Sensitive labor snapshots also require current ViewSensitiveEmployeeData permission. Missing access returns 404.
       operationId: getReport
       responses:
         "200":

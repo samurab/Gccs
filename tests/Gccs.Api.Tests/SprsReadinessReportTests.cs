@@ -260,12 +260,14 @@ public sealed class SprsReadinessReportTests : IClassFixture<WebApplicationFacto
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Missing_idempotency_key_is_rejected_without_business_writes(bool rollback)
+    [InlineData(false, "missing")]
+    [InlineData(true, "missing")]
+    [InlineData(false, "multiple")]
+    [InlineData(true, "combined")]
+    public async Task Invalid_sprs_key_is_rejected_without_business_writes(bool rollback, string kind)
     {
         var ids = StoryIds.Create();
-        await using var storyFactory = CreateFactory($"sprs-report-idempotency-required-{rollback}", db => Seed(db, ids.TenantId, ids.AssessmentId));
+        await using var storyFactory = CreateFactory($"sprs-report-idempotency-required-{rollback}-{kind}", db => Seed(db, ids.TenantId, ids.AssessmentId));
         await using var configured = storyFactory.WithWebHostBuilder(builder =>
         {
             if (rollback) builder.UseSetting("Reports:RequireIdempotencyKey", "false");
@@ -279,6 +281,8 @@ public sealed class SprsReadinessReportTests : IClassFixture<WebApplicationFacto
             [Permission.ManageReports],
             CreateBody());
         request.Headers.Remove("Idempotency-Key");
+        if (kind == "multiple") request.Headers.Add("Idempotency-Key", new[] { "first", "second" });
+        if (kind == "combined") request.Headers.Add("Idempotency-Key", "first,second");
 
         using var response = await client.SendAsync(request);
 

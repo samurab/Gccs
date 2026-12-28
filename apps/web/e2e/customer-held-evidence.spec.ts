@@ -200,6 +200,10 @@ test("offline synthetic index preserves mappings on empty, partial and conflicti
   await save.click();
   await current.fill(codes[1]);
   await save.dblclick();
+  await expect(page.locator("#saved")).toContainText("Synthetic mappings set");
+  await expect(save).toBeDisabled();
+  await current.fill(" ");
+  await save.click();
   await expect(page.locator("#saved")).toContainText("No mappings changed");
   await current.fill(codes[0]);
   await save.click();

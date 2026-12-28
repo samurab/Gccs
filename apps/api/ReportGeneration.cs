@@ -38,6 +38,11 @@ internal static class ReportGeneration
                 context.Response.Headers["Idempotency-Replayed"] = report.IsReplay ? "true" : "false";
             return Results.Created($"{location}/{report.Id}", report);
         }
+        catch (ReportScopeNotFoundException)
+        {
+            return ApiProblemDetails.Create(context, "Resource not found", missingDetail,
+                StatusCodes.Status404NotFound, "resource_not_found");
+        }
         catch (Exception exception) when (exception is ReportRequestConflictException or CmmcReportConflictException)
         {
             return ApiProblemDetails.Create(context, "Idempotency conflict", exception.Message,

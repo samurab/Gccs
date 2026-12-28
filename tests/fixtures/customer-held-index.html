@@ -50,6 +50,9 @@ byId('workspace').addEventListener('change', () => {
   byId('saved').textContent = index.has(byId('workspace').value) ? 'Mappings are set for this workspace.' : '';
   clearLookup();
 });
+for (const name of fields) {
+  byId(name).addEventListener('input', () => { byId('save').disabled = false; });
+}
 byId('save').addEventListener('click', () => {
   const rows = fields.map((name, i) => ({
     code: byId(name).value.trim(),
@@ -74,6 +77,7 @@ byId('save').addEventListener('click', () => {
     else next.push(row);
   }
   index.set(workspace, next);
+  byId('save').disabled = true;
   byId('saved').textContent = 'Synthetic mappings set. The reviewer can enter a reference below.';
   for (const name of fields) byId(name).value = '';
 });

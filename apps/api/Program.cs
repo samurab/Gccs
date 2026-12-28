@@ -4051,7 +4051,10 @@ api.MapPost("/reports/evidence-packages", async (
 {
     if (request.Classification is null)
         throw new ContentClassificationValidationException("Explicit report classification is required.");
-    if ((request.ObligationIds.Count + request.ContractIds.Count + request.ControlIds.Count + request.SubcontractorIds.Count) == 0)
+    if (request.ObligationIds is null || request.ContractIds is null ||
+        request.ControlIds is null || request.SubcontractorIds is null ||
+        (request.ObligationIds.All(string.IsNullOrWhiteSpace) && request.ContractIds.All(id => id == Guid.Empty) &&
+         request.ControlIds.All(string.IsNullOrWhiteSpace) && request.SubcontractorIds.All(id => id == Guid.Empty)))
     {
         return Results.ValidationProblem(new Dictionary<string, string[]>
         {
@@ -4136,10 +4139,13 @@ api.MapPost("/reports/sprs-readiness", async (
 {
     try
     {
+        var keys = httpContext.Request.Headers["Idempotency-Key"];
+        if (keys.Count > 1 || keys.ToString().Contains(','))
+            throw new SprsReadinessReportException("Supply a single Idempotency-Key without commas.");
         var report = await service.GenerateAsync(
             assessmentId,
             request,
-            httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault() ?? string.Empty,
+            keys.ToString(),
             tenantContext.UserId,
             cancellationToken);
         if (report is not null)
