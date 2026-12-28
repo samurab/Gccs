@@ -12,7 +12,7 @@ internal static class ReportGeneration
     {
         string? key = null;
         var requireKey = context.RequestServices.GetRequiredService<IConfiguration>()
-            .GetValue<bool>("Reports:RequireIdempotencyKey");
+            .GetValue("Reports:RequireIdempotencyKey", true);
         if (context.Request.Headers.TryGetValue("Idempotency-Key", out var values))
         {
             key = values.Count == 1 ? values[0] : null;

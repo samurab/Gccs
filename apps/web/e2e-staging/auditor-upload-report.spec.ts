@@ -35,7 +35,7 @@ test("real staging auditor sign-in is read-only for uploads and reports", async 
   const reportsBefore = await authenticatedCollectionIds(page, workspace.apiOrigin, "/api/reports/recent?limit=25");
   const deniedReport = await authenticatedApiRequest(page, workspace.apiOrigin, "POST", "/api/reports/compliance-status", {
     classification: { classification: "Unclassified" }
-  });
+  }, crypto.randomUUID());
   expect(deniedReport.status).toBe(403);
   expect(deniedReport.body).toContain("permission_denied");
   expect(await authenticatedCollectionIds(page, workspace.apiOrigin, "/api/reports/recent?limit=25")).toEqual(reportsBefore);

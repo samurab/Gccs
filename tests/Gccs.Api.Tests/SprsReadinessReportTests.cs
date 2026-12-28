@@ -259,12 +259,18 @@ public sealed class SprsReadinessReportTests : IClassFixture<WebApplicationFacto
         Assert.Equal(ids.OtherTenantId, otherTenant.TenantId);
     }
 
-    [Fact]
-    public async Task Missing_idempotency_key_is_rejected_without_business_writes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Missing_idempotency_key_is_rejected_without_business_writes(bool rollback)
     {
         var ids = StoryIds.Create();
-        await using var storyFactory = CreateFactory("sprs-report-idempotency-required", db => Seed(db, ids.TenantId, ids.AssessmentId));
-        using var client = storyFactory.CreateClient();
+        await using var storyFactory = CreateFactory($"sprs-report-idempotency-required-{rollback}", db => Seed(db, ids.TenantId, ids.AssessmentId));
+        await using var configured = storyFactory.WithWebHostBuilder(builder =>
+        {
+            if (rollback) builder.UseSetting("Reports:RequireIdempotencyKey", "false");
+        });
+        using var client = configured.CreateClient();
         using var request = Request(
             HttpMethod.Post,
             $"/api/reports/sprs-readiness?assessmentId={ids.AssessmentId}",
@@ -277,7 +283,7 @@ public sealed class SprsReadinessReportTests : IClassFixture<WebApplicationFacto
         using var response = await client.SendAsync(request);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        await using var scope = storyFactory.Services.CreateAsyncScope();
+        await using var scope = configured.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
         Assert.False(await db.Reports.AnyAsync());
         Assert.False(await db.SprsScoreCalculations.AnyAsync());

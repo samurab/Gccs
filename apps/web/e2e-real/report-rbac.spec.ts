@@ -115,17 +115,18 @@ for (const persona of readOnlyPersonas) {
 
     for (const path of generationPaths) {
       const response = await request.post(`${apiURL}${path}`, {
-        headers,
+        headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
         data: path.endsWith("evidence-packages")
           ? {
               title: "Unauthorized package",
+              classification: { classification: "Unclassified" },
               obligationIds: [],
               contractIds: [],
               controlIds: ["AC.L1-3.1.1"],
               subcontractorIds: [],
               includeDraftOrRejectedEvidence: false
             }
-          : undefined
+          : { classification: { classification: "Unclassified" } }
       });
       expect(response.status(), `${persona.role} ${path}`).toBe(403);
       expect(await response.text()).toContain("permission_denied");

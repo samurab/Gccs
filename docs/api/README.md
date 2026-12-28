@@ -14,9 +14,10 @@ The browser stores a digest of the request scope and the random key in session s
 
 ### Migration and rollback
 
-- Update existing API clients first, including retry middleware. Confirm that proxies forward the key unchanged and that a retry returns the original ID.
-- SPRS always requires a key. The other five routes default to compatibility mode, where every successful unkeyed POST creates a separate report. To enforce keys on those routes, set `Reports__RequireIdempotencyKey=true` on all API instances and restart them together. A missing key then returns HTTP 400 with `idempotency_key_required` before generation. Verify the rejected request leaves report and creation audit counts unchanged.
-- To restore legacy behavior, set `Reports__RequireIdempotencyKey=false` on all instances and restart. This restores duplicate risk for unkeyed requests. Keyed replays continue working. No database migration, record removal or backfill is needed.
+1. Update clients and retry middleware before upgrading the API. Confirm proxies forward `Idempotency-Key` unchanged and a retry returns the original report ID. Check history for any pending requests from older clients before generating a replacement.
+2. All six report-generation routes require the header by default. With `Reports__RequireIdempotencyKey` unset or `true`, a missing key returns HTTP 400 before generation. SPRS retains its existing validation response. The other five routes return `idempotency_key_required`. Verify the rejected request leaves report and creation audit counts unchanged.
+3. If an older integration needs a temporary rollback, set `Reports__RequireIdempotencyKey=false` on every API instance and restart them together. This restores the former behavior for the five previously optional routes. Each successful unkeyed submission can create another snapshot. SPRS still requires a key. Keyed retries continue to work.
+4. After updating the integration, remove the override or set it to `true` and restart all instances together. Repeat both the missing-key and keyed retry checks. No database migration, record deletion or backfill is needed.
 
 ## Scope
 

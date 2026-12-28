@@ -4712,14 +4712,14 @@ components:
     ReportOperationKey:
       name: Idempotency-Key
       in: header
-      required: false
+      required: true
       description: >
         Send an opaque key per intended snapshot. Retry the same request as the same user
         with that key to recover the result after response loss. Scope is tenant and report type.
         A changed actor or changed inputs conflict. Current authorization and data policy apply.
-        When Reports:RequireIdempotencyKey is enabled, omitting the key returns HTTP 400
-        (idempotency_key_required). In compatibility mode each successful unkeyed
-        submission creates an independent snapshot.
+        Omitting the key returns HTTP 400 (idempotency_key_required) by default.
+        An explicit Reports:RequireIdempotencyKey=false rollback temporarily allows
+        unkeyed submissions, each creating an independent snapshot.
       schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[\x21-\x2B\x2D-\x7E]+$' }
     ExternalReferenceId:
       name: internalId

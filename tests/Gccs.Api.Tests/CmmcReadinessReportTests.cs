@@ -137,13 +137,11 @@ public sealed class CmmcReadinessReportTests : IClassFixture<WebApplicationFacto
     [InlineData("subcontractor-compliance")]
     [InlineData("labor-compliance")]
     [InlineData("evidence-packages")]
-    public async Task Strict_generation_rejects_missing_key_before_writing(string route)
+    public async Task Default_generation_rejects_missing_key_before_writing(string route)
     {
         var ids = StoryIds.ForCase(route);
-        await using var host = CreateFactory($"strict-{route}", db => SeedScenario(db, ids));
-        await using var strict = host.WithWebHostBuilder(builder =>
-            builder.UseSetting("Reports:RequireIdempotencyKey", "true"));
-        using var client = strict.CreateClient();
+        await using var host = CreateFactory($"default-{route}", db => SeedScenario(db, ids));
+        using var client = host.CreateClient();
         var query = route == "cmmc-readiness" ? $"?assessmentId={ids.AssessmentId}" : "";
         for (var attempt = 0; attempt < 2; attempt++)
         {
@@ -156,7 +154,7 @@ public sealed class CmmcReadinessReportTests : IClassFixture<WebApplicationFacto
             Assert.Contains("idempotency_key_required", await response.Content.ReadAsStringAsync());
         }
 
-        using var scope = strict.Services.CreateScope();
+        using var scope = host.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
         Assert.False(await db.Reports.AnyAsync());
         Assert.False(await db.ReportExports.AnyAsync());
