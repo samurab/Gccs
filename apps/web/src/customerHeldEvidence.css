@@ -78,3 +78,22 @@
 .customer-held li {
   margin-bottom: 10px;
 }
+
+.evidence-admin .policy-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 16px;
+  padding: 16px;
+  background: var(--teal-soft);
+  border-radius: 8px;
+}
+
+.evidence-admin .policy-summary strong {
+  display: block;
+  margin-top: 4px;
+}
+
+.evidence-admin summary {
+  cursor: pointer;
+  font-weight: 600;
+}

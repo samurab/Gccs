@@ -300,7 +300,10 @@ jobs:
           --context GccsDbContext
 
       - name: Verify customer-held evidence protections and PostgreSQL transactions
+        env:
+          GCCS_TEST_POLICY_DATABASE: Host=127.0.0.1;Port=5432;Database=evidence_policy_test;Username=gccs;Password=gccs_dev_password
         run: |
+          PGPASSWORD=gccs_dev_password createdb -h 127.0.0.1 -U gccs -O gccs evidence_policy_test
           dotnet test tests/Gccs.Api.Tests/Gccs.Api.Tests.csproj --no-restore \
             --filter 'FullyQualifiedName~ExternalReference&Category=PostgresIntegration'
 

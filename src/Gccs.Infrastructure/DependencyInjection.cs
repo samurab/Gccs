@@ -399,6 +399,11 @@ public static class DependencyInjection
             services.AddScoped<IExternalReferenceRepository, EfExternalReferenceRepository>();
             services.AddScoped<IExternalReferencePolicy, ExternalReferencePolicyReader>();
             services.AddScoped<ExternalReferenceService>();
+            if (configuration is not null && ReadBool(configuration, "EvidenceAdministration:Enabled", false))
+            {
+                services.AddScoped<IEvidenceAdministrationStore, EfEvidenceAdministrationStore>();
+                services.AddScoped<EvidenceAdministration>();
+            }
             services.AddScoped<IExternalPortalAccessRepository, EfExternalPortalAccessRepository>();
             services.AddScoped<IExternalPortalScopeValidator, EfExternalPortalScopeValidator>();
             services.AddScoped<IPortalPackageRepository, EfPortalPackageRepository>();

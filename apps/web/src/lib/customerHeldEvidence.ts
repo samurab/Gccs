@@ -144,3 +144,45 @@ export async function requestReference(path: string, signal: AbortSignal, body?:
   if (!response.ok) throw new Error();
   return response.status === 204 ? undefined : response.json();
 }
+
+export type PolicySummary = {
+  status: "Active" | "Expired" | "Suspended";
+  mode: "ManualLookup" | "ApprovedPortal" | null;
+  revision: number;
+  binding: string | null;
+  expiresAt: string | null;
+  reconfirmationCount: number;
+  pending: { id: string; proposedExpiry: string; decisionDeadline: string; requestedByMe: boolean } | null;
+  canApprove: boolean;
+  canRequest: boolean;
+  canSuspend: boolean;
+  history: { action: "Requested" | "Approved" | "Suspended"; occurredAt: string; expiresAt: string | null }[];
+};
+
+function utc(value: unknown) {
+  return typeof value === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+(Z|\+00:00)$/.test(value) &&
+    Number.isFinite(Date.parse(value));
+}
+
+export function parsePolicy(value: unknown): PolicySummary {
+  if (!record(value) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1 ||
+      !Number.isSafeInteger(value.reconfirmationCount) || Number(value.reconfirmationCount) < 0 ||
+      typeof value.canApprove !== "boolean" || typeof value.canRequest !== "boolean" ||
+      typeof value.canSuspend !== "boolean" || !Array.isArray(value.history) || value.history.length > 20 ||
+      !value.history.every(row => record(row) && (row.action === "Suspended" || row.action === "Approved" ||
+        row.action === "Requested") && utc(row.occurredAt) &&
+        (row.action === "Suspended" ? row.expiresAt === null : utc(row.expiresAt)))) throw new ReferenceDenied();
+  const p = value.pending;
+  if (value.status === "Suspended") {
+    if (value.mode !== null || value.binding !== null || value.expiresAt !== null || p !== null ||
+        value.canApprove || value.canRequest || value.canSuspend) throw new ReferenceDenied();
+  } else {
+    if ((value.status !== "Active" && value.status !== "Expired") ||
+        (value.mode !== "ManualLookup" && value.mode !== "ApprovedPortal") ||
+        typeof value.binding !== "string" || !/^[A-F0-9]{64}$/.test(value.binding) || !utc(value.expiresAt) ||
+        (p === null ? value.canApprove : (!record(p) || !uuid(p.id) || !utc(p.proposedExpiry) ||
+        !utc(p.decisionDeadline) || typeof p.requestedByMe !== "boolean" || value.canRequest ||
+        (p.requestedByMe && value.canApprove)))) throw new ReferenceDenied();
+  }
+  return value as PolicySummary;
+}

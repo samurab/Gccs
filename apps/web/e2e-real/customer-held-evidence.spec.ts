@@ -1,6 +1,6 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
-// Opt in only with a disposable, preconfigured local fixture. No browser or test endpoint can set policy.
+// Opt in only with a disposable, preconfigured local fixture. Initial approval remains operator-only. Keep administration disabled for this fixture.
 // Seed the two standard development tenants, create one synthetic contract per tenant using the
 // obligation-assignment fixture, and acknowledge No-CUI and EvidenceUpload for both operators.
 // The first obligation on each contract must have the synthetic policy specified below.

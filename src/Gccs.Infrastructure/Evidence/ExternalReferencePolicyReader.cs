@@ -33,7 +33,12 @@ public sealed class ExternalReferencePolicyReader(GccsDbContext database, TimePr
     public Task LockAsync(CancellationToken ct) =>
         database.Database.ExecuteSqlRawAsync("LOCK TABLE gccs.external_reference_policies IN SHARE MODE", ct);
 
-    public async Task<ExternalReferencePolicy?> CurrentAsync(Guid tenantId, Guid contractClauseId, string obligationId, CancellationToken ct)
+    public Task<ExternalReferencePolicy?> CurrentAsync(Guid tenantId, Guid contractClauseId, string obligationId, CancellationToken ct) =>
+        ResolveAsync(tenantId, contractClauseId, obligationId, false, ct);
+
+    // Only the admin service may inspect an expired scope. All other authorization checks still apply.
+    internal async Task<ExternalReferencePolicy?> ResolveAsync(Guid tenantId, Guid contractClauseId,
+        string obligationId, bool includeExpired, CancellationToken ct)
     {
         // EF creates the storage first. No access between schema creation and the
         // independently checked SQL installation, or if any required trigger is disabled.
@@ -64,7 +69,7 @@ public sealed class ExternalReferencePolicyReader(GccsDbContext database, TimePr
             SELECT count(*)::int AS "Value" FROM gccs.external_reference_policies
             WHERE tenant_id = {tenantId}
             """).SingleAsync(ct);
-        var policy = Parse(current.Payload, tenantId, contractClauseId, obligationId, ordinal, current.Sequence, clock.GetUtcNow());
+        var policy = Parse(current.Payload, tenantId, contractClauseId, obligationId, ordinal, current.Sequence, includeExpired ? DateTimeOffset.MinValue : clock.GetUtcNow());
         if (policy == null) return null;
         // A fresh revision cannot reuse an approval from a previous activation.
         var approval = Approval(current.Payload);

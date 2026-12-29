@@ -136,5 +136,98 @@ BEGIN
     IF gccs.external_reference_protections_ready() IS NOT TRUE THEN
         RAISE EXCEPTION 'Incomplete customer-held reference protections';
     END IF;
+    -- No runtime INSERT on either journal. Grant EXECUTE separately to the reviewed
+    -- application role only. The service supplies authenticated identities, never HTTP fields.
+    IF to_regprocedure('gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid)') IS NULL THEN
+        CREATE TRIGGER preserve_evidence_policy_actions
+            BEFORE UPDATE OR DELETE OR TRUNCATE ON gccs.evidence_policy_actions
+            FOR EACH STATEMENT EXECUTE FUNCTION gccs.protect_external_reference_history();
+
+        CREATE FUNCTION gccs.apply_evidence_policy_action(
+            scope_id uuid, actor uuid, source_seq bigint, operation text, requested uuid)
+        RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $writer$
+        DECLARE
+            source jsonb;
+            prior gccs.evidence_policy_actions%ROWTYPE;
+            member_id uuid;
+            proposed timestamptz;
+            event_id uuid := gen_random_uuid();
+            stamp timestamptz := clock_timestamp();
+            next_revision integer;
+        BEGIN
+            IF scope_id IS NULL OR actor IS NULL OR operation IS NULL OR
+               operation NOT IN ('Requested','Approved','Suspended') OR
+               (operation = 'Approved') <> (requested IS NOT NULL) THEN RETURN false; END IF;
+            -- Require the same serialization if called outside the application transaction.
+            LOCK TABLE gccs.external_reference_policies IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+            IF NOT gccs.external_reference_protections_ready() OR NOT EXISTS (
+                SELECT FROM pg_trigger WHERE tgrelid='gccs.evidence_policy_actions'::regclass
+                AND tgname='preserve_evidence_policy_actions' AND tgenabled IN ('O','A') AND tgtype=58 AND tgqual IS NULL AND tgattr=''::int2vector
+                AND tgfoid='gccs.protect_external_reference_history()'::regprocedure
+            ) THEN RETURN false; END IF;
+
+            SELECT m.id INTO member_id FROM gccs.tenant_memberships m
+            JOIN gccs.users u ON u.id=m.user_id JOIN gccs.tenants t ON t.id=m.tenant_id
+            WHERE m.tenant_id=scope_id AND m.user_id=actor AND m.role_name IN ('Admin','Owner')
+              AND m.status='Active' AND u.status='Active' AND t.status IN ('Active','Trialing')
+              AND t.data_posture='NoCui' FOR SHARE OF m,u,t;
+            IF NOT FOUND THEN RETURN false; END IF;
+            SELECT payload::jsonb INTO source FROM gccs.external_reference_policies
+            WHERE tenant_id=scope_id AND sequence=source_seq
+              AND sequence=(SELECT max(sequence) FROM gccs.external_reference_policies WHERE tenant_id=scope_id)
+              AND sequence>(SELECT sequence FROM gccs.external_reference_policies WHERE tenant_id IS NULL
+                  ORDER BY sequence DESC LIMIT 1)
+              AND (SELECT payload FROM gccs.external_reference_policies WHERE tenant_id IS NULL
+                  ORDER BY sequence DESC LIMIT 1)='Enabled';
+            IF NOT FOUND OR (source->>'tenantId')::uuid IS DISTINCT FROM scope_id
+               OR source->'enabled' IS DISTINCT FROM 'true'::jsonb
+               OR source->'manualTransferApproved' IS DISTINCT FROM 'true'::jsonb
+               OR COALESCE(source->>'mode','') NOT IN ('ManualLookup','ApprovedPortal') THEN RETURN false; END IF;
+            SELECT count(*)+1 INTO next_revision FROM gccs.external_reference_policies WHERE tenant_id=scope_id;
+            IF (source->>'revision')::int IS DISTINCT FROM next_revision-1 THEN RETURN false; END IF;
+
+            SELECT * INTO prior FROM gccs.evidence_policy_actions
+            WHERE tenant_id=scope_id AND policy_sequence=source_seq AND action='Requested'
+            ORDER BY occurred_at DESC LIMIT 1;
+            IF operation='Requested' THEN
+                IF prior.occurred_at + interval '24 hours' > stamp THEN RETURN false; END IF;
+                proposed := greatest(stamp,(source->>'expiresAt')::timestamptz) + interval '720 hours';
+            ELSIF operation='Approved' THEN
+                IF prior.id IS DISTINCT FROM requested OR prior.actor_id=actor OR
+                   prior.occurred_at + interval '24 hours' <= stamp THEN RETURN false; END IF;
+                PERFORM 1 FROM gccs.tenant_memberships m JOIN gccs.users u ON u.id=m.user_id
+                WHERE m.id=prior.membership_id AND m.tenant_id=scope_id AND m.user_id=prior.actor_id
+                  AND m.role_name IN ('Admin','Owner') AND m.status='Active' AND u.status='Active'
+                FOR SHARE OF m,u;
+                IF NOT FOUND THEN RETURN false; END IF;
+                proposed := prior.expires_at;
+                -- Preserve every approved field except revision, expiry and fresh approval ID.
+                INSERT INTO gccs.external_reference_policies(tenant_id,payload) VALUES(scope_id,
+                    (source || jsonb_build_object('revision',next_revision,'approvalId',event_id::text,
+                     'expiresAt',to_char(proposed AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))::text);
+            ELSE
+                INSERT INTO gccs.external_reference_policies(tenant_id,payload) VALUES(scope_id,'Disabled');
+            END IF;
+            INSERT INTO gccs.evidence_policy_actions
+                (id,tenant_id,membership_id,actor_id,policy_sequence,action,occurred_at,expires_at,request_id)
+            VALUES(event_id,scope_id,member_id,actor,source_seq,operation,stamp,proposed,requested);
+            RETURN true;
+        END;
+        $writer$;
+        REVOKE ALL ON FUNCTION gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid) FROM PUBLIC;
+    END IF;
+    IF EXISTS (
+        SELECT FROM pg_catalog.pg_proc AS p
+        CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))) AS acl
+        WHERE p.oid='gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid)'::regprocedure
+            AND acl.grantee=0 AND acl.privilege_type='EXECUTE'
+    ) THEN
+        RAISE EXCEPTION 'Evidence policy writer cannot be public';
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='gccs.evidence_policy_actions'::regclass
+        AND tgname='preserve_evidence_policy_actions' AND tgenabled IN ('O','A') AND tgtype=58 AND tgqual IS NULL AND tgattr=''::int2vector
+        AND tgfoid='gccs.protect_external_reference_history()'::regprocedure) THEN
+        RAISE EXCEPTION 'Incomplete evidence policy action protections';
+    END IF;
 END;
 $install$;

@@ -1962,6 +1962,132 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /api/external-references/administration:
+    get:
+      tags: [Evidence]
+      operationId: getEvidenceAdministration
+      summary: Inspect tenant authorization and the last 20 administration events
+      description: Requires enabled administration, active Owner or Admin membership, ManageUsers, the reference read permissions and current acknowledgements. No query parameters. The server derives the tenant and actor. An approval requires a different user and the exact pending request. Suspended policies require operator intervention.
+      responses:
+        "200":
+          description: Sanitized status and permitted actions. Cache-Control is no-store.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvidenceAdministration"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/administration/request:
+    post:
+      tags: [Evidence]
+      operationId: evidencePolicyRequested
+      summary: Request a 30-day extension for the existing scope
+      description: Requires enabled administration, active Owner or Admin membership, ManageUsers, the reference read permissions and current acknowledgements. No query parameters. The server derives the tenant and actor. An approval requires a different user and the exact pending request. Suspended policies require operator intervention.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [binding]
+              properties:
+                binding:
+                  $ref: "#/components/schemas/ExternalReferenceBinding"
+      responses:
+        "204":
+          description: The administration event and audit entry committed together. Refresh before another action.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/administration/approve:
+    post:
+      tags: [Evidence]
+      operationId: evidencePolicyApproved
+      summary: Independently approve a pending renewal within 24 hours
+      description: Requires enabled administration, active Owner or Admin membership, ManageUsers, the reference read permissions and current acknowledgements. No query parameters. The server derives the tenant and actor. An approval requires a different user and the exact pending request. Suspended policies require operator intervention.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [binding, requestId]
+              properties:
+                binding:
+                  $ref: "#/components/schemas/ExternalReferenceBinding"
+                requestId: { type: string, format: uuid }
+      responses:
+        "204":
+          description: The administration event and audit entry committed together. Refresh before another action.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/administration/suspend:
+    post:
+      tags: [Evidence]
+      operationId: evidencePolicySuspended
+      summary: Immediately suspend this tenant integration
+      description: Requires enabled administration, active Owner or Admin membership, ManageUsers, the reference read permissions and current acknowledgements. No query parameters. The server derives the tenant and actor. An approval requires a different user and the exact pending request. Suspended policies require operator intervention.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [binding]
+              properties:
+                binding:
+                  $ref: "#/components/schemas/ExternalReferenceBinding"
+      responses:
+        "204":
+          description: The administration event and audit entry committed together. Refresh before another action.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
   /api/contract-obligations/{contractClauseId}/{obligationId}:
     parameters:
       - name: contractClauseId
@@ -4917,6 +5043,41 @@ components:
         requestId: { type: string, format: uuid }
         custodianMembershipId: { type: string, format: uuid }
         reviewerMembershipId: { type: string, format: uuid }
+
+    EvidenceAdministration:
+      type: object
+      additionalProperties: false
+      required: [status, mode, revision, binding, expiresAt, reconfirmationCount, pending, canRequest, canApprove, canSuspend, history]
+      properties:
+        status: { enum: [Active, Expired, Suspended] }
+        mode: { enum: [ManualLookup, ApprovedPortal, null] }
+        revision: { type: integer, minimum: 1 }
+        binding: { type: [string, "null"], pattern: '^[A-F0-9]{64}$' }
+        expiresAt: { type: [string, "null"], format: date-time }
+        reconfirmationCount: { type: integer, minimum: 0 }
+        canRequest: { type: boolean }
+        canApprove: { type: boolean }
+        canSuspend: { type: boolean }
+        pending:
+          type: [object, "null"]
+          additionalProperties: false
+          required: [id, proposedExpiry, decisionDeadline, requestedByMe]
+          properties:
+            id: { type: string, format: uuid }
+            proposedExpiry: { type: string, format: date-time }
+            decisionDeadline: { type: string, format: date-time }
+            requestedByMe: { type: boolean }
+        history:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [action, occurredAt, expiresAt]
+            properties:
+              action: { enum: [Requested, Approved, Suspended] }
+              occurredAt: { type: string, format: date-time }
+              expiresAt: { type: [string, "null"], format: date-time }
 
     ExternalReferenceRevision:
       type: object

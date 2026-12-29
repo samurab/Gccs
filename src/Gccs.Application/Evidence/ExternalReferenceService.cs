@@ -14,7 +14,7 @@ public sealed class ExternalReferenceService(
     NoCuiAcknowledgementStatusService acknowledgement, ContentClassificationPolicy classification,
     IApplicationTransaction transaction, IAuditEventWriter audit, TimeProvider clock)
 {
-    private sealed record Access(Guid ContractId, ExternalMember Actor, IReadOnlyList<ExternalMember> Members,
+    internal sealed record Access(Guid ContractId, ExternalMember Actor, IReadOnlyList<ExternalMember> Members,
         ExternalReferencePolicy Policy, DateTimeOffset Now, IReadOnlySet<Guid> Invalidated)
     {
         public int Applicable { get; } = EvidenceRequirement.Applicable(Policy.Requirements ?? []);

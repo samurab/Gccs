@@ -1,3 +1,4 @@
+import { EvidenceAdministration } from "./EvidenceAdministration";
 import { runReportRequest } from "./lib/reportRetry";
 import { CustomerHeldEvidence } from "./CustomerHeldEvidence";
 import {
@@ -10772,6 +10773,9 @@ function SettingsView({
 
   return (
     <>
+      {canManageUsers && currentTenant && currentUserId && (
+        <EvidenceAdministration key={`${currentTenant.id}:${currentUserId}`} />
+      )}
       {canManageTenant ? (
         <>
           <TenantModePanel

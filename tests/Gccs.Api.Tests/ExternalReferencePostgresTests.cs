@@ -102,6 +102,31 @@ public sealed class ExternalReferencePostgresTests
     }
 
     [PostgresFact]
+    public async Task Policy_journal_is_immutable_and_missing_guards_or_public_execution_fail_closed()
+    {
+        await using var db = Database();
+        await InstallAsync(db);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var installer = await File.ReadAllTextAsync(
+            Path.Combine(AppContext.BaseDirectory, "customer-held-reference-protections.sql"));
+        await tx.CreateSavepointAsync("safe");
+        var error = await Assert.ThrowsAsync<PostgresException>(() =>
+            db.Database.ExecuteSqlRawAsync("UPDATE gccs.evidence_policy_actions SET action='Approved' WHERE false"));
+        Assert.Equal(PostgresErrorCodes.RaiseException, error.SqlState);
+        await tx.RollbackToSavepointAsync("safe");
+        await db.Database.ExecuteSqlRawAsync(
+            "ALTER TABLE gccs.evidence_policy_actions DISABLE TRIGGER preserve_evidence_policy_actions");
+        var disabled = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlRawAsync(installer));
+        Assert.Contains("Incomplete evidence policy action protections", disabled.MessageText);
+        await tx.RollbackToSavepointAsync("safe");
+        await db.Database.ExecuteSqlRawAsync(
+            "GRANT EXECUTE ON FUNCTION gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid) TO PUBLIC");
+        var exposed = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlRawAsync(installer));
+        Assert.Contains("Evidence policy writer cannot be public", exposed.MessageText);
+        await tx.RollbackAsync();
+    }
+
+    [PostgresFact]
     public async Task Scope_identity_revision_and_retirement_are_enforced_by_Postgres()
     {
         await using var db = Database();
