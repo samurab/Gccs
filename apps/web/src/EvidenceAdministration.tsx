@@ -48,6 +48,7 @@ export function EvidenceAdministration() {
       if (action) {
         const body = { binding: view?.binding, ...((action === "approve" || action === "withdraw") && { requestId: view?.pending?.id }) };
         await requestReference(path + "/" + action, signal, body);
+        if (!signal.aborted) window.dispatchEvent(new Event("fedril:renewal-changed"));
       }
       const policy = parsePolicy(await requestReference(path, signal));
       if (signal.aborted) return;

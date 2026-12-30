@@ -403,6 +403,11 @@ public static class DependencyInjection
             {
                 services.AddScoped<IEvidenceAdministrationStore, EfEvidenceAdministrationStore>();
                 services.AddScoped<EvidenceAdministration>();
+                if (ReadBool(configuration, "EvidenceAdministration:NotificationsEnabled", false))
+                {
+                    services.AddScoped<IEvidenceRenewalNotifications, EfEvidenceRenewalNotifications>();
+                    services.AddScoped<IEvidenceRenewalProcessor, EfEvidenceRenewalNotifications>();
+                }
             }
             services.AddScoped<IExternalPortalAccessRepository, EfExternalPortalAccessRepository>();
             services.AddScoped<IExternalPortalScopeValidator, EfExternalPortalScopeValidator>();

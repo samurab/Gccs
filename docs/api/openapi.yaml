@@ -260,7 +260,10 @@ paths:
       description: >
         Returns tenant-scoped assignment and reminder notifications for the
         authenticated user, including source links that remain protected by the
-        linked record's authorization policy.
+        linked record's authorization policy. Optional evidence_approval and
+        evidence_renewal items are scoped to eligible current administrators.
+        Their sourceTaskId is the notification ID. Their link opens FeDril Settings
+        and carries no authorization, tenant ID or evidence reference.
       responses:
         "200":
           description: Current user's notification center items.

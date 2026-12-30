@@ -118,3 +118,17 @@
   color: var(--ink);
   border-color: currentColor;
 }
+
+.renewal-indicator {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-left: 4px solid var(--teal);
+  background: var(--teal-soft);
+}
+
+.renewal-indicator p {
+  margin: 4px 0 0;
+}

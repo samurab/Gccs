@@ -34,7 +34,7 @@ A null tenant_id is global. Only the exact payload Enabled opens the global swit
 
 **Implemented locally for both methods, disabled by default.** In Settings, an Owner or Admin selects **Check authorization**. The API requires an active contractor membership with ManageUsers and the evidence read permissions. It rechecks the real membership even in development. Selecting Owner in the development role picker does not confer an Owner membership.
 
-1. Check the method, revision, UTC expiry and count of references requiring reconfirmation. The portal indicator confirms a validated configuration only. The screen neither shows the address nor tests customer access. An in-panel reminder appears on refresh within seven days of expiry. There is no email or background reminder.
+1. Check the method, revision, UTC expiry and count of references requiring reconfirmation. The portal indicator confirms a validated configuration only. The screen neither shows the address nor tests customer access. An in-panel reminder appears on refresh within seven days of expiry. The optional renewal notification worker is described below.
 2. The API and PostgreSQL permit requests and approvals starting exactly 168 hours before expiration. Before then the screen displays the opening time. Choose **Request 30-day renewal** and confirm. The proposed expiry is the later of the current expiry or request time, plus 30 days. Expired scopes can be renewed only if the current notice, parent, method, transfer approval, global authorization and all other eligibility checks still pass. Requesting changes no policy.
 3. A different active Owner or Admin in the same tenant checks the proposal from their own session, independently verifies the unchanged scope and contractor approval, then confirms **Approve renewal** within 24 hours. Both users must still qualify. An expired proposal can be replaced. A policy change supersedes outstanding requests. On a conflict or uncertain response, refresh and inspect the history before acting.
 4. To withdraw before the decision deadline, the requester uses **Withdraw request** then **Confirm · Withdraw request**. The server checks the same active membership, policy binding and request ID. A withdrawal leaves expiration, revision and previous decisions intact. A pre-upgrade early request stays visible until withdrawal or timeout and cannot be approved early. Selecting **Cancel** only dismisses a confirmation.
@@ -48,6 +48,30 @@ A null tenant_id is global. Only the exact payload Enabled opens the global swit
 Disable administration to stop browser changes. This switch does not suspend existing authorizations. Use the operator stop for that purpose. Preserve the additive schema and journal during application rollback. Never downgrade through the journal migration or change historical rows.
 
 **Testing.** Use a separate empty loopback PostgreSQL database named `evidence_policy_test` for `GCCS_TEST_POLICY_DATABASE`. Its integration test creates synthetic global and tenant policies. Never point it at a UAT database. The existing `GCCS_TEST_POSTGRES_CONNECTION` remains separate. Run the ExternalReference endpoint suite, both frontend evidence suites and the release migration check. Exercise both methods with two independent active administrative memberships, including a pending request, a stale submission, a suspension and verification of unchanged history in the other tenant.
+
+### Renewal notifications
+
+**Implemented locally for Manual lookup and Approved portal.** Delivery is off by default. The standard tenant notification bell lists current alerts. The Dashboard shows **Evidence renewal awaiting your approval** to an eligible independent approver, including after a message is read. Select **Review in Settings** and **Check authorization**. Verify the tenant, method, requester, scope, proposed expiry and UTC deadline in the authenticated workspace before making any decision. A notification never authorizes a decision. The existing two-person checks still run on submission.
+
+| Event | Eligible recipients |
+| --- | --- |
+| Within seven days of policy expiry, before expiry and without a pending proposal | Owners and Admins |
+| New proposal, 12 hours left, 2 hours left | Other Owners and Admins while both sides remain eligible |
+| Approval or proposal timeout | Original requester |
+| Withdrawal | Other Owners and Admins |
+| Suspension | Owners and Admins |
+
+Eligibility requires a current active tenant membership, active account, No-CUI posture, current acknowledgements and administrative permissions. The worker rechecks the current policy and membership. A stale or resolved decision prompt is suppressed. It sends only the current reminder stage on a delayed pass. Outcome notices are displayed for up to 24 hours on the same policy revision. The dashboard refreshes notification data on focus, on a local decision and each minute while visible. Refresh the authorization itself before acting on another administrator's changes.
+
+**Configuration and recovery**
+
+1. Apply the additive AddEvidenceRenewalNotices migration with the earlier reviewed policy guards. Keep both administration and notifications off during installation. Give the application only the required read, insert and update permissions on gccs.evidence_notices. Keep policy writer and audit safeguards in place.
+2. After separate operational approval, the existing EvidenceAdministration:Enabled switch and EvidenceAdministration:NotificationsEnabled together enable the inbox and minute worker on PostgreSQL. Existing eligible pending requests can be picked up on the next scan. An existing authorization needs no new submission. Keep InvitationDelivery:Enabled false for local UAT. The synthetic test injects a memory-only sender.
+3. External email also depends on the separately approved InvitationDelivery configuration, an HTTPS FeDril web origin and the recipient's Evidence requests preference. The email contains a fixed event message, applicable UTC time and a Settings link. Names, tenant identifiers, evidence references, portal URLs and documents stay out of the email. Open Settings in the correct tenant to see names and details. Never include evidence in a reply.
+4. Notification creation and local cancellation are transactional with the administrative change. The unique per-membership event key and a committed claim prevent competing workers from resending the same email. A message already handed to an external provider cannot be recalled. Sent records provider acceptance. Claimed after an interruption or Unconfirmed after an ambiguous outcome needs operator reconciliation with the provider before any retry. No automatic replay occurs. A suppressed email is not backfilled.
+5. Disable notifications to stop new delivery and hide renewal notices. Preserve the table and audit entries during rollback. This setting does not disable the authorization itself. Inspect EvidenceNotification audit entries alongside the administration journal. Provider delivery, bounce handling and live tenant configuration need separate operational validation.
+
+**Regression exercise** — Run ExternalReferenceEndpointTests against the isolated PostgreSQL fixture described above, including Renewal_notifications_are_scoped_durable_and_rechecked. Verify both methods with separate requester and approver sessions. Check the Dashboard and bell, mark an alert read, refresh Settings, and verify that withdrawal, approval, expiry or suspension clears the decision prompt. Confirm that the other tenant cannot read or mark the item. Use only synthetic users and the test sender.
 
 ### Operator templates
 

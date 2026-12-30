@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1812,6 +1812,25 @@ describe("App", () => {
     );
     expect(screen.getByText("Readiness reports and evidence packages")).toBeInTheDocument();
     expect(screen.queryByText("Audit-ready exports")).not.toBeInTheDocument();
+  });
+
+  it("shows only a current approver's renewal on the dashboard and bell, even when read", async () => {
+    getComplianceOverviewMock.mockResolvedValueOnce(overview);
+    getCurrentUserAccessMock.mockResolvedValueOnce(allWorkflowAccess);
+    const alert = { ...notification, category: "evidence_approval", placeholder: "Independent renewal approval required",
+      linkUrl: "/app#/settings", sourceType: "Evidence administration", readAt: notification.attemptedAt };
+    getNotificationsMock.mockResolvedValue([alert, { ...alert, tenantId: "other", placeholder: "Foreign renewal" },
+      { ...alert, userId: "another", placeholder: "Another user's request" }]);
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByRole("link", { name: "Review in Settings" })).toHaveAttribute("href", "/app#/settings");
+    await user.click(screen.getByLabelText(/^notifications$/i, { selector: "summary" }));
+    expect(await screen.findByRole("link", { name: alert.placeholder })).toHaveAttribute("href", "/app#/settings");
+    expect(screen.queryByText("Foreign renewal")).toBeNull();
+    expect(screen.queryByText("Another user's request")).toBeNull();
+    getNotificationsMock.mockResolvedValue([]);
+    window.dispatchEvent(new Event("fedril:renewal-changed"));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Review in Settings" })).toBeNull());
   });
 
   it("TC-16.3 renders assignment notifications and marks them read", async () => {

@@ -1,3 +1,4 @@
+using Gccs.Application.Notifications;
 using Gccs.Application.Audit;
 using Gccs.Application.Common;
 using Gccs.Application.NoCui;
@@ -29,7 +30,8 @@ public interface IEvidenceAdministrationStore
 public sealed class EvidenceAdministration(ICurrentTenantContext tenant, IExternalReferenceRepository repository,
     IExternalReferencePolicy policies, IEvidenceAdministrationStore store,
     NoCuiAcknowledgementStatusService acknowledgement, ContentClassificationPolicy classification,
-    IApplicationTransaction transaction, IAuditEventWriter audit, TimeProvider clock)
+    IApplicationTransaction transaction, IAuditEventWriter audit, TimeProvider clock,
+    IEvidenceRenewalNotifications? notifications = null)
 {
     public Task<AdministrationView> ReadAsync(CancellationToken ct) =>
         transaction.ExecuteSerializableAsync(async token => (await LoadAsync(token)).View, ct);
@@ -98,6 +100,8 @@ public sealed class EvidenceAdministration(ICurrentTenantContext tenant, IExtern
                     renewed.ExpiresAt != view.Pending!.ProposedExpiry || renewed.Mode != view.Mode)
                     throw new ExternalReferenceException(409);
             }
+            if (notifications != null)
+                await notifications.ChangedAsync(tenant.TenantId, action, source.Request, token);
             var eventType = "EvidencePolicy" + action;
             await audit.WriteAsync(tenant.TenantId, tenant.UserId, AuditAction.Updated, "EvidencePolicy",
                 tenant.TenantId.ToString(), eventType, new Dictionary<string, string>

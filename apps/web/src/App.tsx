@@ -1175,6 +1175,30 @@ export function App() {
     };
   }, [clauseCandidateReviewStatusFilter, workspaceInitialized]);
 
+  const canReceiveRenewals = loadState === "ready" && !!access.tenantId && !!access.userId &&
+    ["ManageUsers", "ViewEvidence", "ViewContracts", "ViewObligations"].every(p => access.permissions.includes(p));
+  const scopedNotifications = notifications.filter(n => n.tenantId === access.tenantId && n.userId === access.userId &&
+    (n.category !== "evidence_approval" && n.category !== "evidence_renewal" || canReceiveRenewals));
+  const approval = scopedNotifications.find(n => n.category === "evidence_approval");
+  useEffect(() => {
+    if (!canReceiveRenewals) return;
+    let current = true;
+    async function refresh() {
+      if (document.hidden) return;
+      const items = await getNotifications();
+      if (current) setNotifications(items);
+    }
+    const timer = window.setInterval(refresh, 60000);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("fedril:renewal-changed", refresh);
+    return () => {
+      current = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("fedril:renewal-changed", refresh);
+    };
+  }, [canReceiveRenewals, access.tenantId, access.userId]);
+
   const historyEnabled = loadState === "ready" && activeRoute === "reports" &&
     hasAnyPermission(access, ["ViewReports", "ManageReports"]);
   useEffect(() => {
@@ -2798,7 +2822,7 @@ export function App() {
           }
           actions={
             <div className="tenant-context" aria-label="Current tenant context">
-              <NotificationCenter notifications={notifications} onMarkRead={handleNotificationRead}
+              <NotificationCenter notifications={scopedNotifications} onMarkRead={handleNotificationRead}
                 onOpen={handleNotificationCenterOpen} />
               <span>{activeTenantName}</span>
               <strong>{overview.mvpDataPosture}</strong>
@@ -2850,6 +2874,12 @@ export function App() {
                 group={activeRoute} tenantId={currentTenant.id} permissions={access.permissions} onChanged={handleClassificationChanged} />
               <CuiEscalationQueue tenantId={currentTenant.id} permissions={access.permissions} />
             </>)}
+          {activeRoute === "dashboard" && approval && (
+            <aside className="route-panel renewal-indicator" aria-label="Pending evidence renewal">
+              <div><strong>Evidence renewal awaiting your approval</strong><p>{approval.placeholder}</p></div>
+              <a href="/app#/settings">Review in Settings</a>
+            </aside>
+          )}
           {activeRoute === "dashboard" ? (
             <DashboardView overview={overview} />
           ) : activeRoute === "profile" ? (
@@ -9120,6 +9150,7 @@ function NotificationPreferencesPanel({
       <div className="settings-workspace">
         <form className="evidence-metadata" onSubmit={submit}>
           <h3>Preference toggles</h3>
+          <p>Evidence requests also controls renewal emails when enabled. In-app renewal notices remain available.</p>
           <div className="preference-toggle-grid">
             {(
               [

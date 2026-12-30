@@ -33,7 +33,7 @@ using Xunit;
 
 namespace Gccs.Api.Tests;
 
-public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program> app) : IClassFixture<WebApplicationFactory<Program>>
+public sealed partial class ExternalReferenceEndpointTests(WebApplicationFactory<Program> app) : IClassFixture<WebApplicationFactory<Program>>
 {
     private const string Portal = "https://synthetic.sharepoint.us/sites/Review/SitePages/Index.aspx";
     private static readonly string Binding = new('A', 64);
@@ -777,28 +777,8 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
         await db.Database.ExecuteSqlRawAsync("INSERT INTO gccs.external_reference_policies(payload) VALUES ('Enabled')");
         async Task<AdministrationView> Read(Guid user, Guid? target = null) =>
             (await Send(client, user, AdminPath, null, 200, target)).Deserialize<AdministrationView>(JsonSerializerOptions.Web)!;
-        async Task SeedPolicy(Guid owner, Guid parent, bool portal)
-        {
-            var fields = new Dictionary<string, object>
-            {
-                ["tenantId"] = owner, ["contractClauseId"] = parent, ["obligationId"] = obligation,
-                ["enabled"] = true, ["revision"] = 1, ["mode"] = portal ? "ApprovedPortal" : "ManualLookup",
-                ["approvalId"] = "original", ["manualTransferApproved"] = true,
-                ["noticeVersion"] = NoCuiNotice.CurrentVersion, ["expiresAt"] = DateTime.UtcNow.AddDays(portal ? -1 : 2)
-            };
-            if (portal)
-            {
-                fields["origin"] = new Uri(Portal).GetLeftPart(UriPartial.Authority);
-                fields["approvedHost"] = new Uri(Portal).Host;
-                fields["page"] = fields["approvedPage"] = new Uri(Portal).AbsolutePath;
-            }
-            else fields["procedureId"] = "local";
-            var payload = JsonSerializer.Serialize(fields);
-            await db.Database.ExecuteSqlAsync(
-                $"INSERT INTO gccs.external_reference_policies(tenant_id,payload) VALUES ({owner},{payload})");
-        }
-        await SeedPolicy(tenant, clause, false);
-        await SeedPolicy(other, otherClause, true);
+        await SeedPolicy(db, tenant, clause, false);
+        await SeedPolicy(db, other, otherClause, true);
         var alpha = await Read(custodian);
         Assert.Equal("Active", alpha.Status);
         var beta = await Read(custodian, other);
@@ -941,7 +921,28 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
         await Send(client, reviewer, AdminPath, null, 404, other);
     }
 
-    private WebApplicationFactory<Program> Factory(bool postgres = false, string? administrationDatabase = null)
+    private async Task SeedPolicy(GccsDbContext db, Guid owner, Guid parent, bool portal)
+    {
+        var fields = new Dictionary<string, object>
+        {
+            ["tenantId"] = owner, ["contractClauseId"] = parent, ["obligationId"] = obligation,
+            ["enabled"] = true, ["revision"] = 1, ["mode"] = portal ? "ApprovedPortal" : "ManualLookup",
+            ["approvalId"] = "original", ["manualTransferApproved"] = true,
+            ["noticeVersion"] = NoCuiNotice.CurrentVersion, ["expiresAt"] = DateTime.UtcNow.AddDays(portal ? -1 : 2)
+        };
+        if (portal)
+        {
+            fields["origin"] = new Uri(Portal).GetLeftPart(UriPartial.Authority);
+            fields["approvedHost"] = new Uri(Portal).Host;
+            fields["page"] = fields["approvedPage"] = new Uri(Portal).AbsolutePath;
+        }
+        else fields["procedureId"] = "local";
+        var payload = JsonSerializer.Serialize(fields);
+        await db.Database.ExecuteSqlAsync(
+            $"INSERT INTO gccs.external_reference_policies(tenant_id,payload) VALUES ({owner},{payload})");
+    }
+
+    private WebApplicationFactory<Program> Factory(bool postgres = false, string? administrationDatabase = null, Action<IServiceCollection>? configure = null)
     {
         policy.ManualTenantId = other;
         var factory = app.WithWebHostBuilder(builder =>
@@ -970,6 +971,7 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
                 services.AddScoped<ITenantRepository, EfTenantRepository>();
                 services.AddScoped<INoCuiAcknowledgementRepository, EfNoCuiAcknowledgementRepository>();
                 services.AddScoped<IDataHandlingNoticeAcknowledgementRepository, EfDataHandlingNoticeAcknowledgementRepository>();
+                configure?.Invoke(services);
                 services.AddScoped<EfAuditEventWriter>();
                 services.AddScoped<IAuditEventWriter>(s => new TestWriter(s.GetRequiredService<EfAuditEventWriter>(), fault));
             });

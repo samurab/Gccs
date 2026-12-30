@@ -165,6 +165,11 @@ if (builder.Environment.IsDevelopment() &&
 {
     builder.Services.AddGccsDevelopmentTestingInfrastructure(builder.Configuration);
 }
+if (builder.Configuration.GetValue<bool>("EvidenceAdministration:Enabled") &&
+    builder.Configuration.GetValue<bool>("EvidenceAdministration:NotificationsEnabled") &&
+    !string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("GccsDatabase")))
+    builder.Services.AddHostedService<EvidenceRenewalWorker>();
+
 if (invitationDeliveryEnabled)
 {
     builder.Services.AddHostedService<InvitationDeliveryWorker>();
@@ -1348,11 +1353,16 @@ api.MapPost("/notifications/due-date-reminders", async (
 .RequirePermission(Permission.ManageTasks)
 .WithName("RunDueDateReminders");
 
+static bool CanReceiveRenewals(ClaimsPrincipal user) =>
+    new[] { Permission.ManageUsers, Permission.ViewContracts, Permission.ViewEvidence, Permission.ViewObligations }
+        .All(permission => user.HasClaim(ApiSecurityExtensions.PermissionClaimType, permission.ToString()));
+
 api.MapGet("/notifications", async (
     [FromServices] AssignmentNotificationService service,
     ITenantContext tenantContext,
+    HttpContext httpContext,
     CancellationToken cancellationToken) =>
-    Results.Ok(await service.ListCurrentUserAsync(tenantContext.TenantId, tenantContext.UserId, cancellationToken)))
+    Results.Ok(await service.ListCurrentUserAsync(tenantContext.TenantId, tenantContext.UserId, cancellationToken, CanReceiveRenewals(httpContext.User))))
 .WithName("ListNotifications");
 
 api.MapPost("/notifications/{notificationId:guid}/read", async (
@@ -1362,7 +1372,7 @@ api.MapPost("/notifications/{notificationId:guid}/read", async (
     HttpContext httpContext,
     CancellationToken cancellationToken) =>
 {
-    var item = await service.MarkReadAsync(tenantContext.TenantId, tenantContext.UserId, notificationId, cancellationToken);
+    var item = await service.MarkReadAsync(tenantContext.TenantId, tenantContext.UserId, notificationId, cancellationToken, CanReceiveRenewals(httpContext.User));
     return item is null
         ? ApiProblemDetails.Create(
             httpContext,
