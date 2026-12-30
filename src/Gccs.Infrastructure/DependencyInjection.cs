@@ -405,6 +405,8 @@ public static class DependencyInjection
                 services.AddScoped<EvidenceAdministration>();
                 if (ReadBool(configuration, "EvidenceAdministration:NotificationsEnabled", false))
                 {
+                    if (ReadBool(configuration, "EvidenceAdministration:PortalConfigurationEnabled", false))
+                        services.AddSingleton<PortalConfigurationEnabled>();
                     services.AddScoped<IEvidenceRenewalNotifications, EfEvidenceRenewalNotifications>();
                     services.AddScoped<IEvidenceRenewalProcessor, EfEvidenceRenewalNotifications>();
                 }

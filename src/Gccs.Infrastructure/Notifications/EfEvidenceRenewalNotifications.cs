@@ -16,7 +16,7 @@ namespace Gccs.Infrastructure.Notifications;
 
 public sealed class EfEvidenceRenewalNotifications(GccsDbContext db, TimeProvider clock,
     DataHandlingNoticePackage package, DataHandlingNoticeService notices, IApplicationTransaction transaction,
-    IAssignmentEmailSender sender, AssignmentEmailDeliverySettings settings)
+    IAssignmentEmailSender sender, AssignmentEmailDeliverySettings settings, PortalConfigurationEnabled? portal = null)
     : IEvidenceRenewalNotifications, IEvidenceRenewalProcessor
 {
     private sealed record Scope(Guid TenantId) : ICurrentTenantContext
@@ -64,7 +64,7 @@ public sealed class EfEvidenceRenewalNotifications(GccsDbContext db, TimeProvide
                     WHERE tenant_id IS NULL ORDER BY sequence DESC LIMIT 1) AS "Value"
             """).SingleAsync(ct)) return null;
         AdministrationSource source;
-        try { source = await new EfEvidenceAdministrationStore(db, scope, clock).ReadAsync(ct); }
+        try { source = await new EfEvidenceAdministrationStore(db, scope, clock, portal).ReadAsync(ct); }
         catch (ExternalReferenceException e) when (e.StatusCode == 404) { return null; }
         if (source.Policy != null && await references.FindContractAsync(source.Clause, source.Obligation, ct) == null)
             return null;
@@ -110,7 +110,7 @@ public sealed class EfEvidenceRenewalNotifications(GccsDbContext db, TimeProvide
         foreach (var recipient in snapshot.Members)
         {
             // A replacement can arrive after expiry but before the next worker pass.
-            if (action == "Requested" && previous != null && previous.RequestedAt.AddHours(24) <= now &&
+            if (action == "Requested" && previous is { PortalUrl: null } && previous.RequestedAt.AddHours(24) <= now &&
                 previous.RequestedAt.AddHours(48) > now && previous.Membership == recipient.Membership &&
                 previous.Actor == recipient.User)
                 Add(new(previous.Id, RenewalNoticeKind.TimedOut, null), recipient);
@@ -156,6 +156,7 @@ public sealed class EfEvidenceRenewalNotifications(GccsDbContext db, TimeProvide
             }
             var alert = Alert(item);
             result.Add(new(item.Id, tenantId, userId, item.Id, "Evidence administration", RenewalAlert.Settings,
+                alert.Kind == RenewalNoticeKind.PortalApproval ? "portal_approval" :
                 RenewalAlert.NeedsDecision(alert.Kind) ? "evidence_approval" : "evidence_renewal",
                 "Delivered", alert.Text, item.CreatedAt, item.ReadAt));
         }

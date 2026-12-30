@@ -39,7 +39,18 @@ public static class ExternalReferenceEndpoints
             [FromServices] EvidenceAdministration? service = null) =>
             service is null ? Error(context, 404) : Results.Ok(await service.ReadAsync(ct)))
             .WithName("GetEvidenceAdministration");
-        foreach (var (route, action) in new[] { ("request", "Requested"), ("approve", "Approved"), ("withdraw", "Withdrawn"), ("suspend", "Suspended") })
+        administration.MapPost("/portal-request", async (HttpContext context, CancellationToken ct,
+            [FromServices] EvidenceAdministration? service = null) =>
+        {
+            if (service is null) return Error(context, 404);
+            var body = await ReadAsync<PortalRequest>(context.Request, ct);
+            if (body == null || !ValidBinding(body.Binding) || string.IsNullOrEmpty(body.Url)) return Error(context, 400);
+            await service.ChangeAsync("PortalRequested", new(body.Binding), ct, body.Url);
+            return Results.NoContent();
+        }).WithName("EvidencePolicyPortalRequested");
+        foreach (var (route, action) in new[] {
+            ("request", "Requested"), ("approve", "Approved"), ("withdraw", "Withdrawn"), ("suspend", "Suspended"),
+            ("portal-approve", "PortalApproved"), ("portal-withdraw", "PortalWithdrawn"), ("portal-reject", "PortalRejected") })
         {
             administration.MapPost("/" + route, async (HttpContext context, CancellationToken ct,
                 [FromServices] EvidenceAdministration? service = null) =>
@@ -47,7 +58,7 @@ public static class ExternalReferenceEndpoints
                 if (service is null) return Error(context, 404);
                 var command = await ReadAsync<PolicyCommand>(context.Request, ct);
                 if (command is null || !ValidBinding(command.Binding) ||
-                    (action is "Approved" or "Withdrawn") != command.RequestId.HasValue || command.RequestId == Guid.Empty)
+                    (action is "Approved" or "Withdrawn" or "PortalApproved" or "PortalWithdrawn" or "PortalRejected") != command.RequestId.HasValue || command.RequestId == Guid.Empty)
                     return Error(context, 400);
                 await service.ChangeAsync(action, command, ct);
                 return Results.NoContent();
@@ -117,6 +128,7 @@ public static class ExternalReferenceEndpoints
         else endpoint.RequireAnyPermission(Permission.ManageEvidence, Permission.ApproveEvidence);
     }
 
+    private sealed record PortalRequest(string Binding, string Url);
     private sealed record MappingRequest(int Revision, string PolicyBinding, string[]? RequirementCodes = null);
     private sealed record RevisionRequest(int Revision, string PolicyBinding);
 

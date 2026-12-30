@@ -264,5 +264,108 @@ BEGIN
         AND tgfoid='gccs.protect_external_reference_history()'::regprocedure) THEN
         RAISE EXCEPTION 'Incomplete evidence policy withdrawal protections';
     END IF;
+    -- Separate capability, never grant the runtime direct journal INSERT.
+    IF to_regprocedure('gccs.apply_portal_decision(uuid,uuid,bigint,text,uuid,text)') IS NULL THEN
+        CREATE TRIGGER preserve_portal_decisions
+            BEFORE UPDATE OR DELETE OR TRUNCATE ON gccs.portal_decisions
+            FOR EACH STATEMENT EXECUTE FUNCTION gccs.protect_external_reference_history();
+
+        CREATE FUNCTION gccs.apply_portal_decision(scope_id uuid, actor uuid, source_seq bigint,
+            operation text, requested uuid, destination text)
+        RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $portal$
+        DECLARE
+            source jsonb;
+            prior gccs.portal_decisions%ROWTYPE;
+            member_id uuid;
+            stamp timestamptz;
+            event_id uuid := gen_random_uuid();
+            next_revision integer;
+            host text;
+        BEGIN
+            IF operation IS NULL OR operation NOT IN ('PortalRequested','PortalApproved','PortalRejected','PortalWithdrawn')
+                OR (operation='PortalRequested') <> (requested IS NULL)
+                OR (operation='PortalRequested') <> (destination IS NOT NULL) THEN RETURN false; END IF;
+            LOCK TABLE gccs.external_reference_policies IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+            IF NOT gccs.external_reference_protections_ready() OR NOT EXISTS (
+                SELECT FROM pg_trigger WHERE tgrelid='gccs.portal_decisions'::regclass
+                AND tgname='preserve_portal_decisions' AND tgenabled IN ('O','A') AND tgtype=58
+                AND tgqual IS NULL AND tgattr=''::int2vector
+                AND tgfoid='gccs.protect_external_reference_history()'::regprocedure
+            ) THEN RETURN false; END IF;
+            SELECT m.id INTO member_id FROM gccs.tenant_memberships m
+            JOIN gccs.users u ON u.id=m.user_id JOIN gccs.tenants t ON t.id=m.tenant_id
+            WHERE m.tenant_id=scope_id AND m.user_id=actor AND m.role_name IN ('Admin','Owner')
+              AND m.status='Active' AND u.status='Active' AND t.status IN ('Active','Trialing')
+              AND t.data_posture='NoCui' FOR SHARE OF m,u,t;
+            IF NOT FOUND THEN RETURN false; END IF;
+            SELECT payload::jsonb INTO source FROM gccs.external_reference_policies
+            WHERE tenant_id=scope_id AND sequence=source_seq
+              AND sequence=(SELECT max(sequence) FROM gccs.external_reference_policies WHERE tenant_id=scope_id)
+              AND sequence>(SELECT sequence FROM gccs.external_reference_policies WHERE tenant_id IS NULL
+                  ORDER BY sequence DESC LIMIT 1)
+              AND (SELECT payload FROM gccs.external_reference_policies WHERE tenant_id IS NULL
+                  ORDER BY sequence DESC LIMIT 1)='Enabled';
+            IF NOT FOUND OR (source->>'tenantId')::uuid IS DISTINCT FROM scope_id
+               OR source->'manualTransferApproved' IS DISTINCT FROM 'true'::jsonb
+               OR (source->>'mode'='ApprovedPortal' AND source->'enabled'='true'::jsonb
+                    AND source->>'origin'='https://'||(source->>'approvedHost')
+                    AND source->>'page'=source->>'approvedPage'
+                   OR source->>'mode'='PortalSetup' AND source->'enabled'='false'::jsonb
+                    AND NOT (source ?| ARRAY['page','origin','approvedPage'])) IS NOT TRUE
+            THEN RETURN false; END IF;
+            host := source->>'approvedHost';
+            SELECT count(*)+1 INTO next_revision FROM gccs.external_reference_policies WHERE tenant_id=scope_id;
+            IF (source->>'revision')::int IS DISTINCT FROM next_revision-1 OR host IS NULL OR host LIKE 'xn--%'
+                OR length(split_part(host,'.',1))>63 OR host COLLATE "C" !~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?[.]sharepoint[.]us$'
+            THEN RETURN false; END IF;
+            SELECT * INTO prior FROM gccs.portal_decisions d WHERE d.tenant_id=scope_id
+                AND d.policy_sequence=source_seq AND d.action='PortalRequested'
+                AND NOT EXISTS (SELECT FROM gccs.portal_decisions r WHERE r.request_id=d.id)
+                ORDER BY d.occurred_at DESC LIMIT 1;
+            IF requested IS NOT NULL THEN
+                IF prior.id IS DISTINCT FROM requested THEN RETURN false; END IF;
+                IF operation='PortalWithdrawn' THEN
+                    IF prior.actor_id<>actor OR prior.membership_id<>member_id THEN RETURN false; END IF;
+                ELSIF prior.actor_id=actor OR prior.membership_id=member_id THEN RETURN false;
+                ELSIF operation='PortalApproved' THEN
+                    PERFORM 1 FROM gccs.tenant_memberships m JOIN gccs.users u ON u.id=m.user_id
+                    WHERE m.id=prior.membership_id AND m.tenant_id=scope_id AND m.user_id=prior.actor_id
+                      AND m.role_name IN ('Admin','Owner') AND m.status='Active' AND u.status='Active'
+                    FOR SHARE OF m,u;
+                    IF NOT FOUND THEN RETURN false; END IF;
+                END IF;
+            END IF;
+            stamp := clock_timestamp();
+            IF ((source->>'expiresAt')::timestamptz > stamp) IS NOT TRUE OR EXISTS (
+                SELECT FROM gccs.evidence_policy_actions a WHERE a.tenant_id=scope_id AND a.policy_sequence=source_seq
+                AND a.action='Requested' AND a.occurred_at + interval '24 hours' > stamp
+                AND NOT EXISTS (SELECT FROM gccs.evidence_policy_withdrawals w WHERE w.request_id=a.id)
+            ) THEN RETURN false; END IF;
+            IF operation='PortalRequested' THEN
+                IF prior.occurred_at + interval '24 hours' > stamp OR lower(destination)=lower(source->>'page')
+                    OR length(split_part(destination,'/',3))>64 OR length(split_part(destination,'/',5))>69
+                    OR destination COLLATE "C" !~ '^/sites/[A-Za-z0-9][A-Za-z0-9_-]*/SitePages/[A-Za-z0-9][A-Za-z0-9_-]*[.]aspx$'
+                THEN RETURN false; END IF;
+            ELSIF prior.occurred_at + interval '24 hours' <= stamp THEN RETURN false;
+            ELSIF operation='PortalApproved' THEN
+                INSERT INTO gccs.external_reference_policies(tenant_id,payload) VALUES(scope_id,
+                    (source || jsonb_build_object('revision',next_revision,'approvalId',event_id::text,
+                        'enabled',true,'mode','ApprovedPortal','origin','https://'||host,
+                        'approvedPage',prior.page,'page',prior.page))::text);
+            END IF;
+            INSERT INTO gccs.portal_decisions(id,tenant_id,policy_sequence,actor_id,membership_id,action,occurred_at,page,request_id)
+            VALUES(event_id,scope_id,source_seq,actor,member_id,operation,stamp,destination,requested);
+            RETURN true;
+        END;
+        $portal$;
+        REVOKE ALL ON FUNCTION gccs.apply_portal_decision(uuid,uuid,bigint,text,uuid,text) FROM PUBLIC;
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='gccs.portal_decisions'::regclass
+        AND tgname='preserve_portal_decisions' AND tgenabled IN ('O','A') AND tgtype=58 AND tgqual IS NULL
+        AND tgattr=''::int2vector AND tgfoid='gccs.protect_external_reference_history()'::regprocedure)
+        OR EXISTS (SELECT FROM pg_proc p, LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) acl
+            WHERE p.oid='gccs.apply_portal_decision(uuid,uuid,bigint,text,uuid,text)'::regprocedure
+                AND acl.grantee=0 AND acl.privilege_type='EXECUTE')
+    THEN RAISE EXCEPTION 'Incomplete portal decision protections'; END IF;
 END;
 $install$;

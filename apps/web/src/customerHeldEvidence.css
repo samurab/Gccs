@@ -132,3 +132,17 @@
 .renewal-indicator p {
   margin: 4px 0 0;
 }
+
+.evidence-admin .portal-settings {
+  min-inline-size: 0;
+  margin-block: 1rem;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+.evidence-admin .portal-settings input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: .65rem;
+}
+.evidence-admin .portal-settings bdi { font-family: monospace; }

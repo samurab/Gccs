@@ -69,7 +69,7 @@ public sealed class ExternalReferencePolicyReader(GccsDbContext database, TimePr
             SELECT count(*)::int AS "Value" FROM gccs.external_reference_policies
             WHERE tenant_id = {tenantId}
             """).SingleAsync(ct);
-        var policy = Parse(current.Payload, tenantId, contractClauseId, obligationId, ordinal, current.Sequence, includeExpired ? DateTimeOffset.MinValue : clock.GetUtcNow());
+        var policy = Parse(current.Payload, tenantId, contractClauseId, obligationId, ordinal, current.Sequence, includeExpired ? DateTimeOffset.MinValue : clock.GetUtcNow(), includeExpired);
         if (policy == null) return null;
         // A fresh revision cannot reuse an approval from a previous activation.
         var approval = Approval(current.Payload);
@@ -90,13 +90,14 @@ public sealed class ExternalReferencePolicyReader(GccsDbContext database, TimePr
     }
 
     public static ExternalReferencePolicy? Parse(string payload, Guid tenantId, Guid clause, string obligation,
-        int requiredRevision, long sequence, DateTimeOffset now)
+        int requiredRevision, long sequence, DateTimeOffset now, bool administrative = false)
     {
         if (payload.Length > 4096 || payload.Contains('\\')) return null;
         try
         {
             var settings = JsonSerializer.Deserialize<Settings>(payload, Strict);
-            if (settings is not { Enabled: true, ManualTransferApproved: true } ||
+            if (settings is not { ManualTransferApproved: true } ||
+                (settings.Mode == "PortalSetup" ? settings.Enabled || !administrative : !settings.Enabled) ||
                 settings.TenantId != tenantId || settings.ContractClauseId != clause || settings.ObligationId != obligation ||
                 settings.Revision <= 0 || settings.Revision != requiredRevision || settings.ExpiresAt.Offset != TimeSpan.Zero ||
                 settings.ExpiresAt <= now || settings.NoticeVersion != NoCuiNotice.CurrentVersion ||
@@ -110,21 +111,34 @@ public sealed class ExternalReferencePolicyReader(GccsDbContext database, TimePr
                 case "ManualLookup" when Identifier(settings.ProcedureId) && settings.Origin == null &&
                     settings.Page == null && settings.ApprovedHost == null && settings.ApprovedPage == null:
                     break;
+                case "PortalSetup" when settings.ProcedureId == null && settings.Origin == null && settings.Page == null &&
+                    settings.ApprovedPage == null && settings.ApprovedHost is { } reserved && ValidHost(reserved):
+                    break;
                 case "ApprovedPortal" when settings.ProcedureId == null && settings.ApprovedHost is { } host &&
                     settings.Page is { } page && settings.Origin == "https://" + host && page == settings.ApprovedPage:
-                    if (host.StartsWith("xn--", StringComparison.Ordinal) || !Regex.IsMatch(host, @"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sharepoint\.us\z") ||
-                        !Regex.IsMatch(page, @"\A/sites/[A-Za-z0-9][A-Za-z0-9_-]{0,63}/SitePages/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.aspx\z"))
-                        return null;
                     target = settings.Origin + page;
-                    if (!Uri.TryCreate(target, UriKind.Absolute, out var uri) || uri.AbsoluteUri != target ||
-                        uri.Host != host || uri.AbsolutePath != page) return null;
+                    if (!ValidDestination(host, target)) return null;
                     break;
                 default: return null;
             }
             var binding = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{sequence}:{payload}"))));
-            return new(settings.Mode, settings.Revision, binding, target, settings.ExpiresAt, settings.Requirements);
+            return new(settings.Mode, settings.Revision, binding, target, settings.ExpiresAt, settings.Requirements, settings.ApprovedHost);
         }
         catch (JsonException) { return null; }
+    }
+
+    private static bool ValidHost(string host) =>
+        !host.StartsWith("xn--", StringComparison.Ordinal) &&
+        Regex.IsMatch(host, @"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sharepoint\.us\z");
+
+    internal static bool ValidDestination(string host, string target)
+    {
+        var origin = "https://" + host;
+        if (!ValidHost(host) || target.Length > 256 || !target.StartsWith(origin, StringComparison.Ordinal)) return false;
+        var page = target[origin.Length..];
+        return Regex.IsMatch(page, @"\A/sites/[A-Za-z0-9][A-Za-z0-9_-]{0,63}/SitePages/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.aspx\z") &&
+            Uri.TryCreate(target, UriKind.Absolute, out var uri) && uri.AbsoluteUri == target &&
+            uri.Host == host && uri.AbsolutePath == page;
     }
 
     private static bool Identifier(string? value) =>

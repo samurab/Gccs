@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { parsePolicy, type PolicySummary, ReferenceDenied, requestReference } from "./lib/customerHeldEvidence";
+import { parsePolicy, type PolicySummary, ReferenceDenied, requestReference, validPortalPage } from "./lib/customerHeldEvidence";
 import "./customerHeldEvidence.css";
 
 const path = "/api/external-references/administration";
-const labels = { request: "Request 30-day renewal", approve: "Approve renewal", withdraw: "Withdraw request", suspend: "Suspend integration" };
+const labels = {
+  "portal-request": "Request portal approval", "portal-approve": "Approve portal", "portal-withdraw": "Withdraw portal request",
+  "portal-reject": "Reject portal", request: "Request 30-day renewal", approve: "Approve renewal", withdraw: "Withdraw request", suspend: "Suspend integration" };
 type Decision = keyof typeof labels;
 const timestamp = (value: string) => new Date(value).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 
@@ -14,6 +16,10 @@ export function EvidenceAdministration() {
   const [checkedAt, setCheckedAt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [decision, setDecision] = useState<Decision>();
+  const [url, setUrl] = useState("");
+  const [validated, setValidated] = useState(false);
+  const portal = view?.portal;
+  const proposal = portal?.pending;
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
 
@@ -21,7 +27,7 @@ export function EvidenceAdministration() {
   useEffect(() => {
     if (!view) return;
     const opensAt = view.expiresAt && Date.parse(view.expiresAt) - 7 * 86400000;
-    const deadlines = [view.status === "Active" && view.expiresAt, view.pending?.decisionDeadline]
+    const deadlines = [(view.status === "Active" || view.status === "Unconfigured") && view.expiresAt, view.pending?.decisionDeadline, view.portal?.pending?.decisionDeadline]
       .filter((date): date is string => !!date).map(Date.parse);
     if (opensAt && opensAt > checkedAt) deadlines.push(opensAt);
     if (!deadlines.length) return;
@@ -40,13 +46,17 @@ export function EvidenceAdministration() {
     active.current = controller;
     const { signal } = controller;
     setBusy(true);
+    setValidated(false);
+    setUrl("");
     setApproved(false);
     setDecision(undefined);
     setMessage(action ? "Saving decision…" : "Checking authorization…");
     setView(undefined);
     try {
       if (action) {
-        const body = { binding: view?.binding, ...((action === "approve" || action === "withdraw") && { requestId: view?.pending?.id }) };
+        const body = { binding: view?.binding,
+          ...(action === "portal-request" ? { url } : action.startsWith("portal-") ? { requestId: proposal?.id } :
+            (action === "approve" || action === "withdraw") ? { requestId: view?.pending?.id } : {}) };
         await requestReference(path + "/" + action, signal, body);
         if (!signal.aborted) window.dispatchEvent(new Event("fedril:renewal-changed"));
       }
@@ -55,7 +65,11 @@ export function EvidenceAdministration() {
       setCheckedAt(Date.now());
       setView(policy);
       setApproved(action === "approve");
-      setMessage(action === "approve" ? "Renewal approved. New expiration " + timestamp(view!.pending!.proposedExpiry)
+      setMessage(action === "portal-request" ? "Portal requested. A different administrator must approve."
+        : action === "portal-approve" ? "Portal approved. Verify the current destination below."
+        : action === "portal-reject" ? "Portal request rejected."
+        : action === "portal-withdraw" ? "Portal request withdrawn."
+        : action === "approve" ? "Renewal approved. New expiration " + timestamp(view!.pending!.proposedExpiry)
         : action === "request" ? "Renewal requested. A different administrator must approve."
         : action === "withdraw" ? "Request withdrawn. The existing expiration is unchanged."
         : action === "suspend" ? "Integration suspended." : "");
@@ -69,6 +83,8 @@ export function EvidenceAdministration() {
     }
   }
 
+  const setup = view?.mode === "PortalSetup";
+  const valid = portal && validPortalPage(url, portal.host) && url.toLowerCase() !== portal.currentUrl?.toLowerCase();
   const opensAt = view?.expiresAt ? Date.parse(view.expiresAt) - 7 * 86400000 : 0;
   const tooEarly = opensAt > checkedAt;
   return <section className="route-panel customer-held evidence-admin" aria-label="Customer-held evidence administration">
@@ -85,16 +101,47 @@ export function EvidenceAdministration() {
     {view && <>
       <div className="policy-summary">
         <div>Authorization<strong>{view.status} · Revision {view.revision}</strong></div>
-        {view.mode && <div>Method<strong>{view.mode === "ManualLookup" ? "Manual lookup" : "Approved portal configured"}</strong></div>}
+        {view.mode && <div>Method<strong>{view.mode === "ManualLookup" ? "Manual lookup" : setup ? "Portal setup" : "Approved portal configured"}</strong></div>}
         {view.expiresAt && <div>Expires<strong>{timestamp(view.expiresAt)}</strong></div>}
         {view.mode && <div>References needing reconfirmation<strong>{view.reconfirmationCount}</strong></div>}
       </div>
       {view.status === "Suspended" ? <p>Contact the authorized operator to review reactivation.</p> : <>
-        {view.status === "Expired" ? <p role="status">Expired. Evidence access is paused until renewal.</p> :
+        {view.status === "Expired" ? <p role="status">{setup ? "Setup expired. Contact the operator for a new authorization." : "Expired. Evidence access is paused until renewal."}</p> :
           view.expiresAt && Date.parse(view.expiresAt) - checkedAt <= 7 * 86400000 &&
           <p role="status">Authorization expires within seven days.</p>}
-        <p>Renewal keeps the same method, scope and requirements. Existing references need reconfirmation and review.</p>
-        {tooEarly && <p>Renewal opens seven days before expiration, on {timestamp(new Date(opensAt).toISOString())}.
+        {portal && <fieldset className="portal-settings">
+          <legend>Customer portal configuration</legend>
+          <p>Authorized host <strong>{portal.host}</strong></p>
+          {portal.currentUrl ? <p>Current portal <bdi>{portal.currentUrl}</bdi></p>
+            : <p>No destination configured. Evidence access is unavailable until approval.</p>}
+          {portal.canRequest && !decision && <>
+            <label>Portal URL
+              <input value={url} maxLength={256} autoComplete="off" spellCheck={false}
+                onChange={event => { setUrl(event.target.value); setValidated(false); }} />
+            </label>
+            <p>Use a neutral landing page at https://{portal.host}/sites/Lookup/SitePages/Index.aspx or another site page on this host.
+              Omit document names, identifiers, query strings and fragments.</p>
+            <button type="button" disabled={!url} onClick={() => setValidated(true)}>Validate URL</button>
+            {validated && <p role="status">{valid ? "Format and host match. Verify the page and permissions separately." :
+              "Enter a different HTTPS site page on the verified host."}</p>}
+            {validated && valid && <button type="button" onClick={() => setDecision("portal-request")}>{labels["portal-request"]}</button>}
+          </>}
+          {view.pending && <p>Resolve the renewal before changing the destination.</p>}
+          {proposal && <>
+            <strong>Portal approval pending</strong>
+            <p>Proposed portal <bdi>{proposal.url}</bdi></p>
+            <p>Requested by <bdi>{proposal.requesterName}</bdi> · Decision due {timestamp(proposal.decisionDeadline)}</p>
+            {!decision && <div className="reference-actions">
+              {proposal.canApprove && <button type="button" onClick={() => setDecision("portal-approve")}>Approve portal</button>}
+              {proposal.canReject && <button type="button" onClick={() => setDecision("portal-reject")}>Reject portal</button>}
+              {proposal.canWithdraw && <button type="button" onClick={() => setDecision("portal-withdraw")}>Withdraw portal request</button>}
+            </div>}
+          </>}
+          {decision === "portal-request" && <p>Proposed portal <bdi>{url}</bdi></p>}
+          <p>Approval preserves the expiration date. Existing references need reconfirmation and review.</p>
+        </fieldset>}
+        {!setup && <p>Renewal keeps the same method, scope and requirements. Existing references need reconfirmation and review.</p>}
+        {!setup && tooEarly && <p>Renewal opens seven days before expiration, on {timestamp(new Date(opensAt).toISOString())}.
           {view.pending && " This early request cannot be approved. The requester can withdraw it."}</p>}
         {view.pending && <div>
           <strong>Renewal pending · Proposed expiry {timestamp(view.pending.proposedExpiry)}</strong>
@@ -110,7 +157,11 @@ export function EvidenceAdministration() {
             {view.pending?.canWithdraw && <button onClick={() => setDecision("withdraw")} type="button">Withdraw request</button>}
           </>}
           {decision && <>
-            <p>{decision === "suspend" ? "Suspension immediately stops this tenant’s evidence workflow and cancels pending renewal. An operator must restore access."
+            <p>{decision === "portal-request" ? "Submit this exact landing page for independent approval?"
+              : decision === "portal-approve" ? "Confirm you independently verified the proposed page, ownership, access permissions and No-CUI boundary."
+              : decision === "portal-reject" ? "Reject this proposal and keep the current configuration?"
+              : decision === "portal-withdraw" ? "Withdraw this proposal without changing the configuration?"
+              : decision === "suspend" ? "Suspension immediately stops this tenant’s evidence workflow and cancels pending requests. An operator must restore access."
               : decision === "withdraw" ? "Withdraw your pending request? Your current authorization and its expiration will stay unchanged."
               : decision === "request" ? "Add 30 days to the later of the current expiry or now. A different administrator must approve within 24 hours."
               : "Confirm that you independently verified the unchanged scope, transfer approval and proposed expiry."}</p>
@@ -126,7 +177,7 @@ export function EvidenceAdministration() {
       <details><summary>Administration history · Last 20 actions</summary>
         {!view.history.length && <p>No administration actions recorded.</p>}
         <ol>{view.history.map((event, index) => <li key={index}>
-          {timestamp(event.occurredAt)} · {event.action} by <bdi>{event.actorName}</bdi>{event.expiresAt && " · Expiry " + timestamp(event.expiresAt)}
+          {timestamp(event.occurredAt)} · {event.action.replace("Portal", "Portal ")} by <bdi>{event.actorName}</bdi>{event.expiresAt && " · Expiry " + timestamp(event.expiresAt)}
         </li>)}</ol>
       </details>
     </>}

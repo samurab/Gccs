@@ -1178,8 +1178,8 @@ export function App() {
   const canReceiveRenewals = loadState === "ready" && !!access.tenantId && !!access.userId &&
     ["ManageUsers", "ViewEvidence", "ViewContracts", "ViewObligations"].every(p => access.permissions.includes(p));
   const scopedNotifications = notifications.filter(n => n.tenantId === access.tenantId && n.userId === access.userId &&
-    (n.category !== "evidence_approval" && n.category !== "evidence_renewal" || canReceiveRenewals));
-  const approval = scopedNotifications.find(n => n.category === "evidence_approval");
+    (n.category !== "portal_approval" && n.category !== "evidence_approval" && n.category !== "evidence_renewal" || canReceiveRenewals));
+  const approval = scopedNotifications.find(n => n.category === "evidence_approval" || n.category === "portal_approval");
   useEffect(() => {
     if (!canReceiveRenewals) return;
     let current = true;
@@ -2875,8 +2875,8 @@ export function App() {
               <CuiEscalationQueue tenantId={currentTenant.id} permissions={access.permissions} />
             </>)}
           {activeRoute === "dashboard" && approval && (
-            <aside className="route-panel renewal-indicator" aria-label="Pending evidence renewal">
-              <div><strong>Evidence renewal awaiting your approval</strong><p>{approval.placeholder}</p></div>
+            <aside className="route-panel renewal-indicator" aria-label={approval.category === "portal_approval" ? "Pending portal approval" : "Pending evidence renewal"}>
+              <div><strong>{approval.category === "portal_approval" ? "Portal configuration awaiting your approval" : "Evidence renewal awaiting your approval"}</strong><p>{approval.placeholder}</p></div>
               <a href="/app#/settings">Review in Settings</a>
             </aside>
           )}
@@ -9150,7 +9150,7 @@ function NotificationPreferencesPanel({
       <div className="settings-workspace">
         <form className="evidence-metadata" onSubmit={submit}>
           <h3>Preference toggles</h3>
-          <p>Evidence requests also controls renewal emails when enabled. In-app renewal notices remain available.</p>
+          <p>Evidence requests also controls renewal emails when enabled. In-app renewal notices remain available. This preference also covers portal decisions.</p>
           <div className="preference-toggle-grid">
             {(
               [

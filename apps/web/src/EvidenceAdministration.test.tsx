@@ -112,3 +112,62 @@ it("retains suspension for an approver and rejects contradictory withdrawal perm
   expect(() => parsePolicy({ ...requested, pending: { ...proposal, canWithdraw: true } })).toThrow();
   expect(() => parsePolicy({ ...requested, pending: { ...pending, canWithdraw: undefined } })).toThrow();
 });
+
+const host = "synthetic.sharepoint.us";
+const url = "https://" + host + "/sites/Lookup/SitePages/Index.aspx";
+const portal = { host, currentUrl: null, pending: null, canRequest: true };
+const setup = { ...active, mode: "PortalSetup", status: "Unconfigured", canRequest: false, canSuspend: false, portal };
+const proposal = { url, id: pending.id, requesterName: "Test admin", decisionDeadline: active.expiresAt,
+  canReject: true, canApprove: true, canWithdraw: false };
+
+it("validates the tenant host and exact page locally and invalidates validation on edits", async () => {
+  open(Response.json(setup));
+  await screen.findByLabelText("Portal URL");
+  const edit = (value: string) => fireEvent.change(screen.getByLabelText("Portal URL"), { target: { value } });
+  const validate = () => fireEvent.click(screen.getByText("Validate URL"));
+  for (const invalid of [url + "?id=opaque", url.replace("synthetic", "other"), url + "#fragment", url + "/file"]) {
+    edit(invalid);
+    validate();
+    expect(screen.queryByText("Request portal approval")).toBeNull();
+  }
+  edit(url);
+  validate();
+  fireEvent.click(screen.getByText("Request portal approval"));
+  fireEvent.click(screen.getByText("Cancel"));
+  edit(url.replace("Index", "New"));
+  expect(screen.queryByText("Request portal approval")).toBeNull();
+  edit(url);
+  validate();
+  fireEvent.click(screen.getByText("Request portal approval"));
+  expect(api).toHaveBeenCalledTimes(1);
+  api.mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({
+    ...setup, portal: { ...portal, canRequest: false, pending: { ...proposal, canApprove: false, canReject: false, canWithdraw: true } }
+  }));
+  fireEvent.click(screen.getByText("Confirm · Request portal approval"));
+  await screen.findByText("Withdraw portal request");
+  expect(JSON.parse(api.mock.calls[1][1]?.body as string)).toEqual({ binding, url });
+  expect(screen.queryByText("Approve portal")).toBeNull();
+  expect(screen.queryByText("Request 30-day renewal")).toBeNull();
+});
+
+it("shows the exact destination as text and sends only the decision ID and binding", async () => {
+  open(Response.json({ ...setup, portal: { ...portal, pending: proposal, canRequest: false } }));
+  expect(await screen.findByText(url)).toBeVisible();
+  expect(screen.queryByRole("link")).toBeNull();
+  expect(screen.getByText("Reject portal")).toBeEnabled();
+  fireEvent.click(screen.getByText("Approve portal"));
+  api.mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({
+    ...active, mode: "ApprovedPortal", revision: 2, portal: { ...portal, currentUrl: url }
+  }));
+  fireEvent.click(screen.getByText("Confirm · Approve portal"));
+  await screen.findByText("Active · Revision 2");
+  expect(JSON.parse(api.mock.calls[1][1]?.body as string)).toEqual({ binding, requestId: proposal.id });
+  expect(screen.queryByText("Approve portal")).toBeNull();
+});
+
+it("rejects malformed and conflicting portal permissions", () => {
+  for (const row of [{ ...proposal, canWithdraw: true }, { ...proposal, url: url.replace(host, "unknown.sharepoint.us") },
+    { ...proposal, canApprove: "true" }])
+    expect(() => parsePolicy({ ...setup, portal: { ...portal, pending: row, canRequest: false } })).toThrow();
+  expect(() => parsePolicy({ ...active, portal })).toThrow();
+});

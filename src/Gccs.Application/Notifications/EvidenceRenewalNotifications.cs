@@ -16,17 +16,22 @@ public interface IEvidenceRenewalProcessor
 
 public enum RenewalNoticeKind
 {
-    Expiring, ApprovalRequired, Reminder12h, Reminder2h, Approved, Withdrawn, TimedOut, Suspended
+    Expiring, ApprovalRequired, Reminder12h, Reminder2h, Approved, Withdrawn, TimedOut, Suspended,
+    PortalApproval, PortalApproved, PortalRejected, PortalWithdrawn
 }
 
 public sealed record RenewalAlert(Guid EventId, RenewalNoticeKind Kind, DateTimeOffset? Deadline)
 {
     public const string Settings = "/app#/settings";
     public static bool NeedsDecision(RenewalNoticeKind kind) =>
-        kind is RenewalNoticeKind.ApprovalRequired or RenewalNoticeKind.Reminder12h or RenewalNoticeKind.Reminder2h;
+        kind is RenewalNoticeKind.PortalApproval or RenewalNoticeKind.ApprovalRequired or RenewalNoticeKind.Reminder12h or RenewalNoticeKind.Reminder2h;
 
     public string Text => Kind switch
     {
+        RenewalNoticeKind.PortalApproval => $"Independent portal approval required by {Utc(Deadline)}.",
+        RenewalNoticeKind.PortalApproved => "The evidence portal configuration was approved.",
+        RenewalNoticeKind.PortalRejected => "The evidence portal configuration was rejected.",
+        RenewalNoticeKind.PortalWithdrawn => "The evidence portal configuration request was withdrawn.",
         RenewalNoticeKind.Expiring => $"Evidence authorization expires {Utc(Deadline)}.",
         RenewalNoticeKind.ApprovalRequired => $"Independent renewal approval required by {Utc(Deadline)}.",
         RenewalNoticeKind.Reminder12h => $"Renewal reminder. Decision due {Utc(Deadline)}.",
@@ -46,7 +51,11 @@ public sealed record RenewalAlert(Guid EventId, RenewalNoticeKind Kind, DateTime
         bool requesterEligible)
     {
         if (source.Policy is not { } policy) return null;
-        if (source.Request is { } request)
+        if (source.Request is { PortalUrl: not null } proposal && proposal.ProposedExpiry > now)
+            return proposal.Actor != user && requesterEligible
+                ? new(proposal.Id, RenewalNoticeKind.PortalApproval, proposal.ProposedExpiry) : null;
+        if (policy.Mode == "PortalSetup") return null;
+        if (source.Request is { PortalUrl: null } request)
         {
             var deadline = request.RequestedAt.AddHours(24);
             if (deadline <= now)
@@ -71,6 +80,11 @@ public sealed record RenewalAlert(Guid EventId, RenewalNoticeKind Kind, DateTime
         if (previous is null) return null;
         return action switch
         {
+            "PortalApproved" when previous.Actor == user && previous.Membership == membership =>
+                new(previous.Id, RenewalNoticeKind.PortalApproved, null),
+            "PortalRejected" when previous.Actor == user && previous.Membership == membership =>
+                new(previous.Id, RenewalNoticeKind.PortalRejected, null),
+            "PortalWithdrawn" when previous.Actor != user => new(previous.Id, RenewalNoticeKind.PortalWithdrawn, null),
             "Approved" when previous.Actor == user && previous.Membership == membership =>
                 new(previous.Id, RenewalNoticeKind.Approved, previous.ProposedExpiry),
             "Withdrawn" when previous.Actor != user => new(previous.Id, RenewalNoticeKind.Withdrawn, null),

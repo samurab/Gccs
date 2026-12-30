@@ -145,9 +145,25 @@ export async function requestReference(path: string, signal: AbortSignal, body?:
   return response.status === 204 ? undefined : response.json();
 }
 
+function validPortalHost(host: string) {
+  return !host.startsWith("xn--") && !/[\r\n]/.test(host) &&
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sharepoint\.us$/.test(host);
+}
+
+export function validPortalPage(url: string, host: string) {
+  const origin = "https://" + host;
+  return url.length <= 256 && !/[\r\n]/.test(url) && validPortalHost(host) && url.startsWith(origin) &&
+    /^\/sites\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/SitePages\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.aspx$/.test(url.slice(origin.length));
+}
+
 export type PolicySummary = {
-  status: "Active" | "Expired" | "Suspended";
-  mode: "ManualLookup" | "ApprovedPortal" | null;
+  portal?: {
+    host: string; currentUrl: string | null; canRequest: boolean;
+    pending: { id: string; url: string; requesterName: string; decisionDeadline: string;
+      canApprove: boolean; canWithdraw: boolean; canReject: boolean } | null;
+  } | null;
+  status: "Active" | "Expired" | "Suspended" | "Unconfigured";
+  mode: "ManualLookup" | "ApprovedPortal" | "PortalSetup" | null;
   revision: number;
   binding: string | null;
   expiresAt: string | null;
@@ -156,7 +172,7 @@ export type PolicySummary = {
   canApprove: boolean;
   canRequest: boolean;
   canSuspend: boolean;
-  history: { actorName: string; action: "Withdrawn" | "Requested" | "Approved" | "Suspended"; occurredAt: string; expiresAt: string | null }[];
+  history: { actorName: string; action: "PortalRequested" | "PortalWithdrawn" | "PortalApproved" | "PortalRejected" | "Withdrawn" | "Requested" | "Approved" | "Suspended"; occurredAt: string; expiresAt: string | null }[];
 };
 
 function utc(value: unknown) {
@@ -171,15 +187,33 @@ export function parsePolicy(value: unknown): PolicySummary {
       typeof value.canSuspend !== "boolean" || !Array.isArray(value.history) || value.history.length > 20 ||
       !value.history.every(row => record(row) && typeof row.actorName === "string" && row.actorName.trim() &&
         (row.action === "Withdrawn" || row.action === "Suspended" || row.action === "Approved" ||
-        row.action === "Requested") && utc(row.occurredAt) &&
-        (row.action === "Suspended" || row.action === "Withdrawn" ? row.expiresAt === null : utc(row.expiresAt)))) throw new ReferenceDenied();
+        row.action === "Requested" || row.action === "PortalRequested" || row.action === "PortalApproved" ||
+        row.action === "PortalWithdrawn" || row.action === "PortalRejected") && utc(row.occurredAt) &&
+        (row.action.startsWith("Portal") || row.action === "Suspended" || row.action === "Withdrawn" ? row.expiresAt === null : utc(row.expiresAt)))) throw new ReferenceDenied();
+  const portal = value.portal;
+  const setup = value.mode === "PortalSetup";
+  if (setup && (!portal || value.canApprove || value.canSuspend || value.canRequest || value.pending ||
+      (value.status !== "Unconfigured" && value.status !== "Expired"))) throw new ReferenceDenied();
+  if (portal != null) {
+    if (!record(portal) || (!setup && value.mode !== "ApprovedPortal") || typeof portal.host !== "string" ||
+        typeof portal.canRequest !== "boolean" || !validPortalHost(portal.host) ||
+        (setup ? portal.currentUrl !== null : typeof portal.currentUrl !== "string" || !validPortalPage(portal.currentUrl, portal.host)) ||
+        (portal.canRequest && (value.pending || portal.pending || value.status === "Expired"))) throw new ReferenceDenied();
+    const proposal = portal.pending;
+    if (proposal !== null && (!record(proposal) || value.pending || value.canRequest || value.status === "Expired" ||
+        !uuid(proposal.id) || typeof proposal.url !== "string" || !validPortalPage(proposal.url, portal.host) ||
+        !utc(proposal.decisionDeadline) || typeof proposal.requesterName !== "string" || !proposal.requesterName.trim() ||
+        typeof proposal.canApprove !== "boolean" || typeof proposal.canReject !== "boolean" ||
+        typeof proposal.canWithdraw !== "boolean" || (proposal.canWithdraw && (proposal.canApprove || proposal.canReject))))
+      throw new ReferenceDenied();
+  }
   const p = value.pending;
   if (value.status === "Suspended") {
     if (value.mode !== null || value.binding !== null || value.expiresAt !== null || p !== null ||
         value.canApprove || value.canRequest || value.canSuspend) throw new ReferenceDenied();
   } else {
-    if ((value.status !== "Active" && value.status !== "Expired") ||
-        (value.mode !== "ManualLookup" && value.mode !== "ApprovedPortal") ||
+    if ((!setup && value.status !== "Active" && value.status !== "Expired") ||
+        (!setup && value.mode !== "ManualLookup" && value.mode !== "ApprovedPortal") ||
         typeof value.binding !== "string" || !/^[A-F0-9]{64}$/.test(value.binding) || !utc(value.expiresAt) ||
         (p === null ? value.canApprove : (!record(p) || !uuid(p.id) || !utc(p.proposedExpiry) ||
         !utc(p.decisionDeadline) || typeof p.requestedByMe !== "boolean" || value.canRequest ||
