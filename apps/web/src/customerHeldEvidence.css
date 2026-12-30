@@ -97,3 +97,24 @@
   cursor: pointer;
   font-weight: 600;
 }
+
+.evidence-admin .renewal-success {
+  flex-basis: 100%;
+  border-left: 4px solid var(--teal);
+  background: var(--teal-soft);
+  color: var(--ink);
+  font-weight: 700;
+  padding: 12px;
+}
+
+.evidence-admin .suspension-actions {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: 0;
+}
+
+.evidence-admin .suspension-actions button {
+  background: transparent;
+  color: var(--ink);
+  border-color: currentColor;
+}

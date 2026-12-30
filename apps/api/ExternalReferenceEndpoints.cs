@@ -39,7 +39,7 @@ public static class ExternalReferenceEndpoints
             [FromServices] EvidenceAdministration? service = null) =>
             service is null ? Error(context, 404) : Results.Ok(await service.ReadAsync(ct)))
             .WithName("GetEvidenceAdministration");
-        foreach (var (route, action) in new[] { ("request", "Requested"), ("approve", "Approved"), ("suspend", "Suspended") })
+        foreach (var (route, action) in new[] { ("request", "Requested"), ("approve", "Approved"), ("withdraw", "Withdrawn"), ("suspend", "Suspended") })
         {
             administration.MapPost("/" + route, async (HttpContext context, CancellationToken ct,
                 [FromServices] EvidenceAdministration? service = null) =>
@@ -47,7 +47,7 @@ public static class ExternalReferenceEndpoints
                 if (service is null) return Error(context, 404);
                 var command = await ReadAsync<PolicyCommand>(context.Request, ct);
                 if (command is null || !ValidBinding(command.Binding) ||
-                    (action == "Approved") != command.RequestId.HasValue || command.RequestId == Guid.Empty)
+                    (action is "Approved" or "Withdrawn") != command.RequestId.HasValue || command.RequestId == Guid.Empty)
                     return Error(context, 400);
                 await service.ChangeAsync(action, command, ct);
                 return Results.NoContent();

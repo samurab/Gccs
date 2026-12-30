@@ -11,7 +11,7 @@ const active = {
 };
 const pending = {
   id: "7cc29939-cb17-4a87-a21d-773734b66b4b", proposedExpiry: new Date(Date.now() + 30 * 86400000).toISOString(),
-  decisionDeadline: active.expiresAt, requestedByMe: true
+  decisionDeadline: active.expiresAt, requestedByMe: true, canWithdraw: true, requesterName: "Synthetic requester"
 };
 const requested = { ...active, canRequest: false, pending };
 const api = vi.fn<typeof fetch>();
@@ -37,18 +37,22 @@ it("warns before expiry and never lets the requester approve", async () => {
 });
 
 it("confirms only the exact pending request and refreshes the scoped history", async () => {
-  open(Response.json({ ...requested, mode: "ApprovedPortal", canApprove: true, pending: { ...pending, requestedByMe: false } }));
+  open(Response.json({ ...requested, mode: "ApprovedPortal", canApprove: true, pending: { ...pending, requestedByMe: false, canWithdraw: false } }));
   await screen.findByText("Approved portal configured");
   fireEvent.click(screen.getByText("Approve renewal"));
   api.mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(Response.json({
-    ...active, mode: "ApprovedPortal", revision: 2, expiresAt: pending.proposedExpiry,
-    history: [{ action: "Approved", occurredAt: active.expiresAt, expiresAt: pending.proposedExpiry }]
+    ...active, mode: "ApprovedPortal", revision: 2, canRequest: false, expiresAt: pending.proposedExpiry,
+    history: [{ action: "Approved", actorName: "Synthetic approver", occurredAt: active.expiresAt, expiresAt: pending.proposedExpiry }]
   }));
   fireEvent.click(screen.getByText("Confirm · Approve renewal"));
   await screen.findByText(/Revision 2/);
   expect(api.mock.calls[1][1]?.body).toBe(JSON.stringify({ binding, requestId: pending.id }));
   expect(screen.queryByText(/sharepoint/i)).toBeNull();
-  expect(screen.getByText(/Approved · Expiry/)).toBeInTheDocument();
+  expect(screen.getByText(/Renewal approved. New expiration/)).toBeVisible();
+  expect(screen.getByText(/Renewal opens seven days/)).toBeVisible();
+  expect(screen.queryByText("Request 30-day renewal")).toBeNull();
+  fireEvent.click(screen.getByText(/Administration history/));
+  expect(screen.getByText("Synthetic approver")).toBeVisible();
 });
 
 it("cancels suspension without submitting and clears actions on a stale response", async () => {
@@ -72,4 +76,39 @@ it("fails closed for denied or contradictory permissions", async () => {
   expect(() => parsePolicy({ ...active, canSuspend: undefined })).toThrow();
   expect(() => parsePolicy({ ...active, mode: "Unknown" })).toThrow();
   expect(() => parsePolicy({ ...active, status: "Suspended" })).toThrow();
+});
+
+it.each(["ManualLookup", "ApprovedPortal"])("withdraws only the exact outstanding proposal in %s", async mode => {
+  open(Response.json({ ...requested, mode, expiresAt: pending.proposedExpiry }));
+  await screen.findByText("Synthetic requester");
+  expect(screen.getByText(/early request cannot be approved/)).toBeVisible();
+  fireEvent.click(screen.getByText("Withdraw request"));
+  expect(screen.getByText("Suspend integration")).toBeDisabled();
+  fireEvent.click(screen.getByText("Cancel"));
+  expect(screen.getByText("Suspend integration")).toBeEnabled();
+  expect(api).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText("Withdraw request"));
+  api.mockResolvedValueOnce(new Response(null, {status: 204})).mockResolvedValueOnce(Response.json({
+    ...active, mode, canRequest: false, expiresAt: pending.proposedExpiry,
+    history: [{ action: "Withdrawn", actorName: "Synthetic requester", occurredAt: active.expiresAt, expiresAt: null }]
+  }));
+  fireEvent.click(screen.getByText("Confirm · Withdraw request"));
+  await screen.findByText(/Request withdrawn/);
+  expect(api.mock.calls[1][0]).toMatch(/administration\/withdraw$/);
+  expect(api.mock.calls[1][1]?.body).toBe(JSON.stringify({ binding, requestId: pending.id }));
+  expect(screen.queryByText("Withdraw request")).toBeNull();
+  expect(screen.queryByText("Request 30-day renewal")).toBeNull();
+});
+
+it("retains suspension for an approver and rejects contradictory withdrawal permissions", async () => {
+  const proposal = { ...pending, requestedByMe: false, canWithdraw: false };
+  open(Response.json({ ...requested, pending: proposal, canApprove: true }));
+  await screen.findByText("Approve renewal");
+  expect(screen.queryByText("Withdraw request")).toBeNull();
+  expect(screen.getByText("Suspend integration")).toBeEnabled();
+  fireEvent.click(screen.getByText("Approve renewal"));
+  fireEvent.click(screen.getByText("Cancel"));
+  expect(screen.getByText("Suspend integration")).toBeEnabled();
+  expect(() => parsePolicy({ ...requested, pending: { ...proposal, canWithdraw: true } })).toThrow();
+  expect(() => parsePolicy({ ...requested, pending: { ...pending, canWithdraw: undefined } })).toThrow();
 });

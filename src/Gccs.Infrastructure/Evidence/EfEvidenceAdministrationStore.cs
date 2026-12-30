@@ -34,6 +34,10 @@ public sealed class EfEvidenceAdministrationStore(GccsDbContext db, ICurrentTena
                   AND t.tgname='preserve_evidence_policy_actions' AND t.tgenabled IN ('O','A')
                   AND t.tgtype=58 AND t.tgqual IS NULL AND t.tgattr=''::int2vector
                   AND t.tgfoid=to_regprocedure('gccs.protect_external_reference_history()')
+                  AND EXISTS (SELECT FROM pg_catalog.pg_trigger w
+                    WHERE w.tgrelid=to_regclass('gccs.evidence_policy_withdrawals')
+                      AND w.tgname='preserve_evidence_policy_withdrawals' AND w.tgenabled IN ('O','A')
+                      AND w.tgtype=58 AND w.tgqual IS NULL AND w.tgattr=''::int2vector AND w.tgfoid=t.tgfoid)
                   AND has_function_privilege(
                     to_regprocedure('gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid)'), 'EXECUTE')
             ) AS "Value"
@@ -45,9 +49,19 @@ public sealed class EfEvidenceAdministrationStore(GccsDbContext db, ICurrentTena
             ORDER BY sequence DESC LIMIT 1
             """).SingleOrDefaultAsync(ct) ?? throw new ExternalReferenceException(404);
         var history = await db.Database.SqlQuery<PolicyEvent>($"""
-            SELECT action AS "Action", occurred_at AS "OccurredAt", expires_at AS "ExpiresAt"
-            FROM gccs.evidence_policy_actions WHERE tenant_id={tenant.TenantId}
-            ORDER BY occurred_at DESC LIMIT 20
+            SELECT COALESCE(u.display_name, 'Former member') AS "ActorName", e.action AS "Action",
+                e.occurred_at AS "OccurredAt", e.expires_at AS "ExpiresAt"
+            FROM gccs.evidence_policy_actions a
+            LEFT JOIN gccs.tenant_memberships m ON m.tenant_id=a.tenant_id AND m.id=a.membership_id AND m.user_id=a.actor_id
+            LEFT JOIN gccs.users u ON u.id=m.user_id
+            CROSS JOIN LATERAL (
+                SELECT a.action, a.occurred_at, a.expires_at
+                UNION ALL
+                SELECT 'Withdrawn', w.occurred_at, NULL::timestamptz
+                FROM gccs.evidence_policy_withdrawals w WHERE w.request_id=a.id
+            ) e
+            WHERE a.tenant_id={tenant.TenantId}
+            ORDER BY e.occurred_at DESC LIMIT 20
             """).ToArrayAsync(ct);
         if (row.Payload == "Disabled")
             return new(row.Sequence, row.Revision, Guid.Empty, "", null, null, history);
@@ -66,6 +80,7 @@ public sealed class EfEvidenceAdministrationStore(GccsDbContext db, ICurrentTena
                 occurred_at AS "RequestedAt", expires_at AS "ProposedExpiry"
             FROM gccs.evidence_policy_actions
             WHERE tenant_id={tenant.TenantId} AND policy_sequence={row.Sequence} AND action='Requested'
+              AND NOT EXISTS (SELECT FROM gccs.evidence_policy_withdrawals w WHERE w.request_id=evidence_policy_actions.id)
             ORDER BY occurred_at DESC LIMIT 1
             """).SingleOrDefaultAsync(ct);
         return new(row.Sequence, row.Revision, clause, obligation, policy, request, history);

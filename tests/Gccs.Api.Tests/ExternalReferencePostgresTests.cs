@@ -119,6 +119,15 @@ public sealed class ExternalReferencePostgresTests
         var disabled = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlRawAsync(installer));
         Assert.Contains("Incomplete evidence policy action protections", disabled.MessageText);
         await tx.RollbackToSavepointAsync("safe");
+        var protectedWithdrawal = await Assert.ThrowsAsync<PostgresException>(() =>
+            db.Database.ExecuteSqlRawAsync("UPDATE gccs.evidence_policy_withdrawals SET occurred_at=now() WHERE false"));
+        Assert.Equal(PostgresErrorCodes.RaiseException, protectedWithdrawal.SqlState);
+        await tx.RollbackToSavepointAsync("safe");
+        await db.Database.ExecuteSqlRawAsync(
+            "ALTER TABLE gccs.evidence_policy_withdrawals DISABLE TRIGGER preserve_evidence_policy_withdrawals");
+        var missing = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlRawAsync(installer));
+        Assert.Contains("Incomplete evidence policy withdrawal protections", missing.MessageText);
+        await tx.RollbackToSavepointAsync("safe");
         await db.Database.ExecuteSqlRawAsync(
             "GRANT EXECUTE ON FUNCTION gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid) TO PUBLIC");
         var exposed = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlRawAsync(installer));

@@ -8,8 +8,8 @@ using Gccs.Domain.Identity;
 
 namespace Gccs.Application.Evidence;
 
-public sealed record PolicyEvent(string Action, DateTimeOffset OccurredAt, DateTimeOffset? ExpiresAt);
-public sealed record Renewal(Guid Id, DateTimeOffset ProposedExpiry, DateTimeOffset DecisionDeadline, bool RequestedByMe);
+public sealed record PolicyEvent(string ActorName, string Action, DateTimeOffset OccurredAt, DateTimeOffset? ExpiresAt);
+public sealed record Renewal(Guid Id, DateTimeOffset ProposedExpiry, DateTimeOffset DecisionDeadline, bool RequestedByMe, string RequesterName, bool CanWithdraw);
 public sealed record AdministrationView(string Status, string? Mode, int Revision, string? Binding,
     DateTimeOffset? ExpiresAt, int ReconfirmationCount, Renewal? Pending, bool CanRequest,
     bool CanApprove, bool CanSuspend, PolicyEvent[] History);
@@ -62,14 +62,16 @@ public sealed class EvidenceAdministration(ICurrentTenantContext tenant, IExtern
         var count = rows.Count(row => access.Lifecycle(row).State == "ReconfirmationRequired");
         Renewal? pending = null;
         var canApprove = false;
+        var windowOpen = policy.RenewalWindowOpen(now);
         if (source.Request is { } req && req.RequestedAt.AddHours(24) > now)
         {
-            pending = new(req.Id, req.ProposedExpiry, req.RequestedAt.AddHours(24), req.Actor == tenant.UserId);
-            canApprove = !pending.RequestedByMe && members.Any(x => x.UserId == req.Actor &&
-                x.MembershipId == req.Membership && Admin(x));
+            var requester = members.SingleOrDefault(x => x.UserId == req.Actor && x.MembershipId == req.Membership);
+            pending = new(req.Id, req.ProposedExpiry, req.RequestedAt.AddHours(24), req.Actor == tenant.UserId,
+                requester?.DisplayName ?? "Former member", actor.MembershipId == req.Membership && actor.UserId == req.Actor);
+            canApprove = windowOpen && !pending.RequestedByMe && requester != null && Admin(requester);
         }
         return (source, new(policy.ExpiresAt <= now ? "Expired" : "Active", policy.Mode, source.Revision,
-            policy.Binding, policy.ExpiresAt, count, pending, pending == null, canApprove, true, source.History));
+            policy.Binding, policy.ExpiresAt, count, pending, windowOpen && pending == null, canApprove, true, source.History));
     }
 
     public Task ChangeAsync(string action, PolicyCommand command, CancellationToken ct) =>
@@ -82,6 +84,7 @@ public sealed class EvidenceAdministration(ICurrentTenantContext tenant, IExtern
             var allowed = action switch
             {
                 "Requested" => view.CanRequest && command.RequestId == null,
+                "Withdrawn" => view.Pending is { CanWithdraw: true } pending && pending.Id == command.RequestId,
                 "Approved" => view.CanApprove && view.Pending?.Id == command.RequestId,
                 "Suspended" => view.CanSuspend && command.RequestId == null,
                 _ => false

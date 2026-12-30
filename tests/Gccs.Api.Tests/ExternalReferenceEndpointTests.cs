@@ -728,6 +728,18 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
         return json;
     }
 
+    [Theory]
+    [InlineData("ApprovedPortal")]
+    [InlineData("ManualLookup")]
+    public void Renewal_window_opens_exactly_168_hours_before_expiry(string mode)
+    {
+        var expiry = DateTimeOffset.UtcNow;
+        var policy = new ExternalReferencePolicy(mode, 1, Binding, mode == "ApprovedPortal" ? Portal : null, expiry);
+        Assert.False(policy.RenewalWindowOpen(expiry.AddHours(-168).AddTicks(-1)));
+        Assert.True(policy.RenewalWindowOpen(expiry.AddHours(-168)));
+        Assert.True(policy.RenewalWindowOpen(expiry.AddHours(1)));
+    }
+
     private const string AdminPath = "/api/external-references/administration";
 
     [Fact]
@@ -736,7 +748,7 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
         await using var factory = Factory();
         using var client = factory.CreateClient();
         await Send(client, custodian, AdminPath, null, 404);
-        foreach (var path in new[] { "request", "approve", "suspend" })
+        foreach (var path in new[] { "request", "approve", "withdraw", "suspend" })
             await Send(client, custodian, AdminPath + "/" + path, new { binding = Binding }, 404);
     }
 
@@ -804,10 +816,10 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
         {
             await Update(factory, context => context.TenantMemberships.Single(m => m.Id == replacementId).RoleName = role);
             await Send(client, replacement, AdminPath, null, 403);
-            foreach (var path in new[] { "request", "approve", "suspend" })
+            foreach (var path in new[] { "request", "approve", "withdraw", "suspend" })
                 await Send(client, replacement, AdminPath + "/" + path, command, 403);
         }
-        foreach (var path in new[] { "request", "approve", "suspend" })
+        foreach (var path in new[] { "request", "approve", "withdraw", "suspend" })
         {
             await Send(client, custodian, AdminPath + "/" + path, new { binding = alpha.Binding, url = "untrusted" }, 400);
             await Send(client, custodian, AdminPath + "/" + path + "?x=untrusted", command, 400);
@@ -828,7 +840,28 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
             }));
             Assert.Equal([204, 409], outcomes.Order().ToArray());
         }
+        await Send(client, custodian, AdminPath + "/request", command, 204);
+        var before = await Read(custodian);
+        Assert.True(before.Pending!.CanWithdraw);
+        Assert.Equal("Synthetic requester", before.Pending.RequesterName);
+        Assert.False((await Read(reviewer)).Pending!.CanWithdraw);
+        var withdrawal = new { binding = alpha.Binding, requestId = before.Pending.Id };
+        await Send(client, custodian, AdminPath + "/withdraw", command, 400);
+        await Send(client, reviewer, AdminPath + "/withdraw", withdrawal, 409);
+        await Send(client, custodian, AdminPath + "/withdraw", withdrawal, 409, other);
+        fault.Enabled = true;
+        await Send(client, custodian, AdminPath + "/withdraw", withdrawal, 500);
+        fault.Enabled = false;
+        Assert.Equal(before.Pending, (await Read(custodian)).Pending);
+        await Race(custodian, "/withdraw", withdrawal);
+        var withdrawn = await Read(custodian);
+        Assert.Null(withdrawn.Pending);
+        Assert.Equal(alpha.Binding, withdrawn.Binding);
+        Assert.Equal("Withdrawn", withdrawn.History[0].Action);
+        Assert.Equal("Synthetic requester", withdrawn.History[0].ActorName);
+        await Send(client, reviewer, AdminPath + "/approve", withdrawal, 409);
         await Race(custodian, "/request", command);
+        await Send(client, custodian, AdminPath + "/withdraw", withdrawal, 409);
         await Send(client, custodian, AdminPath + "/request", command, 409);
         var pending = await Read(custodian);
         Assert.False(pending.CanApprove);
@@ -841,43 +874,66 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
         await Send(client, reviewer, AdminPath + "/approve", approval, 500);
         await Send(client, reviewer, AdminPath + "/suspend", command, 500);
         fault.Enabled = false;
-        Assert.Single((await Read(custodian)).History);
+        Assert.Equal(3, (await Read(custodian)).History.Length);
         Assert.Equal(alpha.Binding, (await Read(custodian)).Binding);
         await Race(reviewer, "/approve", approval);
         await Send(client, reviewer, AdminPath + "/approve", approval, 409);
         var renewed = await Read(reviewer);
         Assert.Equal(pending.Pending.ProposedExpiry, renewed.ExpiresAt);
         Assert.Equal(1, renewed.ReconfirmationCount);
+        Assert.Equal("Synthetic approver", renewed.History[0].ActorName);
+        Assert.False(renewed.CanRequest);
+        await Send(client, reviewer, AdminPath + "/request", new { binding = renewed.Binding }, 409);
         Assert.Equal("ReconfirmationRequired", Assert.Single((await List(client, custodian)).Items).State);
         Assert.Equal("Reviewed", (await db.Set<ExternalReferenceRecord>().AsNoTracking().SingleAsync(r => r.Id == reference.Id)).State);
         await Send(client, custodian, AdminPath + "/request", new { binding = beta.Binding }, 204, other);
         var betaRequest = (await Read(reviewer, other)).Pending!;
+        await Update(factory, context => context.TenantMemberships.Single(m => m.Id == otherCustodian).Status = MembershipStatus.Suspended);
+        await Send(client, reviewer, AdminPath + "/approve", new { binding = beta.Binding, requestId = betaRequest.Id }, 409, other);
+        await Update(factory, context => context.TenantMemberships.Single(m => m.Id == otherCustodian).Status = MembershipStatus.Active);
         await Send(client, reviewer, AdminPath + "/approve", new { binding = beta.Binding, requestId = betaRequest.Id }, 204, other);
         var active = await Read(custodian, other);
         Assert.Equal("Active", active.Status);
         Assert.Equal("ApprovedPortal", active.Mode);
         Assert.Equal(2, active.Revision);
-        var oldId = Guid.NewGuid();
-        await db.Database.ExecuteSqlAsync($"""
-            INSERT INTO gccs.evidence_policy_actions(id,tenant_id,membership_id,actor_id,policy_sequence,action,occurred_at,expires_at)
-            SELECT {oldId},{other},{otherCustodian},{custodian},max(sequence),'Requested',
-                now()-interval '25 hours',now()+interval '30 days'
-            FROM gccs.external_reference_policies WHERE tenant_id={other}
-            """);
-        Assert.True((await Read(reviewer, other)).CanRequest);
+        Assert.False(active.CanRequest);
+        await Send(client, reviewer, AdminPath + "/request", new { binding = active.Binding }, 409, other);
+        // Simulate pre-upgrade history, including a timed-out request and a still-live early request.
+        async Task<Guid> LegacyRequest(int hours)
+        {
+            var id = Guid.NewGuid();
+            await db.Database.ExecuteSqlAsync($"""
+                INSERT INTO gccs.evidence_policy_actions(id,tenant_id,membership_id,actor_id,policy_sequence,action,occurred_at,expires_at)
+                SELECT {id},{other},{otherCustodian},{custodian},max(sequence),'Requested',
+                    now()-{hours} * interval '1 hour',now()+interval '60 days'
+                FROM gccs.external_reference_policies WHERE tenant_id={other}
+                """);
+            return id;
+        }
+        var oldId = await LegacyRequest(25);
+        Assert.Null((await Read(reviewer, other)).Pending);
         await Send(client, reviewer, AdminPath + "/approve", new { binding = active.Binding, requestId = oldId }, 409, other);
-        await Send(client, reviewer, AdminPath + "/request", new { binding = active.Binding }, 204, other);
-        await Send(client, custodian, AdminPath + "/approve", new { binding = active.Binding, requestId = oldId }, 409, other);
-        await Send(client, custodian, AdminPath + "/request", new { binding = renewed.Binding }, 204);
-        var again = (await Read(reviewer)).Pending!;
-        await Update(factory, context => context.TenantMemberships.Single(m => m.Id == custodianId).Status = MembershipStatus.Suspended);
-        await Send(client, reviewer, AdminPath + "/approve", new { binding = renewed.Binding, requestId = again.Id }, 409);
+        var early = new { binding = active.Binding, requestId = await LegacyRequest(1) };
+        Assert.False((await Read(reviewer, other)).CanApprove);
+        await Send(client, reviewer, AdminPath + "/approve", early, 409, other);
+        Assert.False(await db.Database.SqlQuery<bool>($"""
+            SELECT gccs.apply_evidence_policy_action({other},{reviewer},max(sequence),'Approved',{early.requestId}) AS "Value"
+            FROM gccs.external_reference_policies WHERE tenant_id={other}
+            """).SingleAsync());
+        await Send(client, custodian, AdminPath + "/withdraw", early, 204, other);
+        Assert.Null((await Read(reviewer, other)).Pending);
+        Assert.False((await Read(custodian, other)).CanRequest);
+        Assert.False(await db.Database.SqlQuery<bool>($"""
+            SELECT gccs.apply_evidence_policy_action({other},{custodian},max(sequence),'Requested',NULL) AS "Value"
+            FROM gccs.external_reference_policies WHERE tenant_id={other}
+            """).SingleAsync());
+        await LegacyRequest(0);
         await Race(reviewer, "/suspend", new { binding = renewed.Binding });
         Assert.Equal("Suspended", (await Read(reviewer)).Status);
         await Send(client, reviewer, AdminPath + "/request", new { binding = renewed.Binding }, 409);
         await Send(client, reviewer, Collection, null, 404);
         Assert.Equal(active.Binding, (await Read(reviewer, other)).Binding);
-        Assert.Equal(4, await db.AuditLogEntries.CountAsync(e => e.TenantId == tenant && e.EntityType == "EvidencePolicy"));
+        Assert.Equal(5, await db.AuditLogEntries.CountAsync(e => e.TenantId == tenant && e.EntityType == "EvidencePolicy"));
         Assert.Equal(3, await db.AuditLogEntries.CountAsync(e => e.TenantId == other && e.EntityType == "EvidencePolicy"));
         var pendingBeta = (await Read(custodian, other)).Pending!;
         await db.Database.ExecuteSqlRawAsync("INSERT INTO gccs.external_reference_policies(payload) VALUES ('Disabled')");
@@ -935,7 +991,7 @@ public sealed class ExternalReferenceEndpointTests(WebApplicationFactory<Program
         foreach (var (user, member) in new[] { (custodian, custodianId), (reviewer, reviewerId), (replacement, replacementId) })
         {
             db.Users.Add(new UserEntity { Id = user, TenantId = tenant, Status = UserStatus.Active,
-                DisplayName = "Synthetic member", Email = $"{user:N}@example.invalid", CreatedAt = now });
+                DisplayName = user == custodian ? "Synthetic requester" : "Synthetic approver", Email = $"{user:N}@example.invalid", CreatedAt = now });
             db.TenantMemberships.Add(new TenantMembershipEntity { Id = member, TenantId = tenant, UserId = user,
                 Status = MembershipStatus.Active, RoleName = RoleCatalog.Owner, CreatedAt = now });
             db.NoCuiAcknowledgements.Add(new NoCuiAcknowledgementEntity { Id = Guid.NewGuid(), UserId = user, TenantId = tenant,

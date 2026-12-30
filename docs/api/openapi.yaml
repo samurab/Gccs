@@ -1992,7 +1992,7 @@ paths:
     post:
       tags: [Evidence]
       operationId: evidencePolicyRequested
-      summary: Request a 30-day extension for the existing scope
+      summary: Request a 30-day extension within 168 hours of expiry or after expiry
       description: Requires enabled administration, active Owner or Admin membership, ManageUsers, the reference read permissions and current acknowledgements. No query parameters. The server derives the tenant and actor. An approval requires a different user and the exact pending request. Suspended policies require operator intervention.
       requestBody:
         required: true
@@ -2025,8 +2025,42 @@ paths:
     post:
       tags: [Evidence]
       operationId: evidencePolicyApproved
-      summary: Independently approve a pending renewal within 24 hours
+      summary: Independently approve within 24 hours of request and no earlier than 168 hours before expiry
       description: Requires enabled administration, active Owner or Admin membership, ManageUsers, the reference read permissions and current acknowledgements. No query parameters. The server derives the tenant and actor. An approval requires a different user and the exact pending request. Suspended policies require operator intervention.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [binding, requestId]
+              properties:
+                binding:
+                  $ref: "#/components/schemas/ExternalReferenceBinding"
+                requestId: { type: string, format: uuid }
+      responses:
+        "204":
+          description: The administration event and audit entry committed together. Refresh before another action.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/administration/withdraw:
+    post:
+      tags: [Evidence]
+      operationId: evidencePolicyWithdrawn
+      summary: Withdraw your own pending renewal within 24 hours
+      description: Requires enabled administration, active Owner or Admin membership, ManageUsers, the reference read permissions and current acknowledgements. No query parameters. The server derives the tenant and actor. Only the original requester with the same active membership can withdraw the exact pending request, including an early request from before the window restriction. Suspended policies require operator intervention.
       requestBody:
         required: true
         content:
@@ -5061,21 +5095,24 @@ components:
         pending:
           type: [object, "null"]
           additionalProperties: false
-          required: [id, proposedExpiry, decisionDeadline, requestedByMe]
+          required: [id, proposedExpiry, decisionDeadline, requestedByMe, requesterName, canWithdraw]
           properties:
             id: { type: string, format: uuid }
             proposedExpiry: { type: string, format: date-time }
             decisionDeadline: { type: string, format: date-time }
             requestedByMe: { type: boolean }
+            requesterName: { type: string }
+            canWithdraw: { type: boolean }
         history:
           type: array
           maxItems: 20
           items:
             type: object
             additionalProperties: false
-            required: [action, occurredAt, expiresAt]
+            required: [action, occurredAt, expiresAt, actorName]
             properties:
-              action: { enum: [Requested, Approved, Suspended] }
+              action: { enum: [Requested, Approved, Suspended, Withdrawn] }
+              actorName: { type: string }
               occurredAt: { type: string, format: date-time }
               expiresAt: { type: [string, "null"], format: date-time }
 

@@ -152,11 +152,11 @@ export type PolicySummary = {
   binding: string | null;
   expiresAt: string | null;
   reconfirmationCount: number;
-  pending: { id: string; proposedExpiry: string; decisionDeadline: string; requestedByMe: boolean } | null;
+  pending: { id: string; proposedExpiry: string; decisionDeadline: string; requestedByMe: boolean; requesterName: string; canWithdraw: boolean } | null;
   canApprove: boolean;
   canRequest: boolean;
   canSuspend: boolean;
-  history: { action: "Requested" | "Approved" | "Suspended"; occurredAt: string; expiresAt: string | null }[];
+  history: { actorName: string; action: "Withdrawn" | "Requested" | "Approved" | "Suspended"; occurredAt: string; expiresAt: string | null }[];
 };
 
 function utc(value: unknown) {
@@ -169,9 +169,10 @@ export function parsePolicy(value: unknown): PolicySummary {
       !Number.isSafeInteger(value.reconfirmationCount) || Number(value.reconfirmationCount) < 0 ||
       typeof value.canApprove !== "boolean" || typeof value.canRequest !== "boolean" ||
       typeof value.canSuspend !== "boolean" || !Array.isArray(value.history) || value.history.length > 20 ||
-      !value.history.every(row => record(row) && (row.action === "Suspended" || row.action === "Approved" ||
+      !value.history.every(row => record(row) && typeof row.actorName === "string" && row.actorName.trim() &&
+        (row.action === "Withdrawn" || row.action === "Suspended" || row.action === "Approved" ||
         row.action === "Requested") && utc(row.occurredAt) &&
-        (row.action === "Suspended" ? row.expiresAt === null : utc(row.expiresAt)))) throw new ReferenceDenied();
+        (row.action === "Suspended" || row.action === "Withdrawn" ? row.expiresAt === null : utc(row.expiresAt)))) throw new ReferenceDenied();
   const p = value.pending;
   if (value.status === "Suspended") {
     if (value.mode !== null || value.binding !== null || value.expiresAt !== null || p !== null ||
@@ -182,6 +183,8 @@ export function parsePolicy(value: unknown): PolicySummary {
         typeof value.binding !== "string" || !/^[A-F0-9]{64}$/.test(value.binding) || !utc(value.expiresAt) ||
         (p === null ? value.canApprove : (!record(p) || !uuid(p.id) || !utc(p.proposedExpiry) ||
         !utc(p.decisionDeadline) || typeof p.requestedByMe !== "boolean" || value.canRequest ||
+        typeof p.requesterName !== "string" || !p.requesterName.trim() ||
+        typeof p.canWithdraw !== "boolean" || (p.canWithdraw && !p.requestedByMe) ||
         (p.requestedByMe && value.canApprove)))) throw new ReferenceDenied();
   }
   return value as PolicySummary;

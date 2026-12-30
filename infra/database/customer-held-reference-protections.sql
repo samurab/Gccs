@@ -1,5 +1,5 @@
 -- Install after the customer-held EF migrations. This single statement either installs the
--- complete set or fails. Never replace a pre-existing function or reset history.
+-- complete set or fails. Only the exact prior policy writer is eligible for upgrade. Preserve both journals.
 DO $install$
 BEGIN
     LOCK TABLE gccs.external_reference_policies, gccs.users, gccs.tenant_memberships,
@@ -136,14 +136,29 @@ BEGIN
     IF gccs.external_reference_protections_ready() IS NOT TRUE THEN
         RAISE EXCEPTION 'Incomplete customer-held reference protections';
     END IF;
-    -- No runtime INSERT on either journal. Grant EXECUTE separately to the reviewed
+    -- No runtime INSERT on any journal. Grant EXECUTE separately to the reviewed
     -- application role only. The service supplies authenticated identities, never HTTP fields.
     IF to_regprocedure('gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid)') IS NULL THEN
         CREATE TRIGGER preserve_evidence_policy_actions
             BEFORE UPDATE OR DELETE OR TRUNCATE ON gccs.evidence_policy_actions
             FOR EACH STATEMENT EXECUTE FUNCTION gccs.protect_external_reference_history();
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='gccs.evidence_policy_withdrawals'::regclass
+        AND tgname='preserve_evidence_policy_withdrawals') THEN
+        -- Fail closed on an unrecognized installation. An in-place upgrade retains reviewed grants.
+        IF EXISTS (SELECT FROM pg_proc WHERE oid=to_regprocedure('gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid)')
+            AND (proowner <> current_user::regrole OR NOT prosecdef OR
+              EXISTS (SELECT FROM aclexplode(COALESCE(proacl,acldefault('f',proowner))) acl
+                      WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE') OR
+              encode(sha256(convert_to(replace(prosrc,chr(13),''),'UTF8')),'hex') <>
+              '2310b8f32b7b28e938f7230fd54688c032aebae8f88fdf28cb6a3ae063f97d82')) THEN
+            RAISE EXCEPTION 'Review existing evidence policy writer before upgrade';
+        END IF;
+        CREATE TRIGGER preserve_evidence_policy_withdrawals
+            BEFORE UPDATE OR DELETE OR TRUNCATE ON gccs.evidence_policy_withdrawals
+            FOR EACH STATEMENT EXECUTE FUNCTION gccs.protect_external_reference_history();
 
-        CREATE FUNCTION gccs.apply_evidence_policy_action(
+        CREATE OR REPLACE FUNCTION gccs.apply_evidence_policy_action(
             scope_id uuid, actor uuid, source_seq bigint, operation text, requested uuid)
         RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $writer$
         DECLARE
@@ -156,8 +171,8 @@ BEGIN
             next_revision integer;
         BEGIN
             IF scope_id IS NULL OR actor IS NULL OR operation IS NULL OR
-               operation NOT IN ('Requested','Approved','Suspended') OR
-               (operation = 'Approved') <> (requested IS NOT NULL) THEN RETURN false; END IF;
+               operation NOT IN ('Requested','Approved','Suspended','Withdrawn') OR
+               (operation IN ('Approved','Withdrawn')) <> (requested IS NOT NULL) THEN RETURN false; END IF;
             -- Require the same serialization if called outside the application transaction.
             LOCK TABLE gccs.external_reference_policies IN SHARE ROW EXCLUSIVE MODE NOWAIT;
             IF NOT gccs.external_reference_protections_ready() OR NOT EXISTS (
@@ -186,10 +201,24 @@ BEGIN
             SELECT count(*)+1 INTO next_revision FROM gccs.external_reference_policies WHERE tenant_id=scope_id;
             IF (source->>'revision')::int IS DISTINCT FROM next_revision-1 THEN RETURN false; END IF;
 
+            IF operation IN ('Requested','Approved') AND
+               ((source->>'expiresAt')::timestamptz <= stamp + interval '168 hours') IS NOT TRUE
+            THEN RETURN false; END IF;
+            IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='gccs.evidence_policy_withdrawals'::regclass
+                AND tgname='preserve_evidence_policy_withdrawals' AND tgenabled IN ('O','A')
+                AND tgtype=58 AND tgqual IS NULL AND tgattr=''::int2vector
+                AND tgfoid='gccs.protect_external_reference_history()'::regprocedure)
+            THEN RETURN false; END IF;
             SELECT * INTO prior FROM gccs.evidence_policy_actions
             WHERE tenant_id=scope_id AND policy_sequence=source_seq AND action='Requested'
+              AND NOT EXISTS (SELECT FROM gccs.evidence_policy_withdrawals w WHERE w.request_id=evidence_policy_actions.id)
             ORDER BY occurred_at DESC LIMIT 1;
-            IF operation='Requested' THEN
+            IF operation='Withdrawn' THEN
+                IF prior.id IS DISTINCT FROM requested OR prior.actor_id<>actor OR prior.membership_id<>member_id OR
+                   prior.occurred_at + interval '24 hours' <= stamp THEN RETURN false; END IF;
+                INSERT INTO gccs.evidence_policy_withdrawals(request_id,occurred_at) VALUES(requested,stamp);
+                RETURN true;
+            ELSIF operation='Requested' THEN
                 IF prior.occurred_at + interval '24 hours' > stamp THEN RETURN false; END IF;
                 proposed := greatest(stamp,(source->>'expiresAt')::timestamptz) + interval '720 hours';
             ELSIF operation='Approved' THEN
@@ -228,6 +257,12 @@ BEGIN
         AND tgname='preserve_evidence_policy_actions' AND tgenabled IN ('O','A') AND tgtype=58 AND tgqual IS NULL AND tgattr=''::int2vector
         AND tgfoid='gccs.protect_external_reference_history()'::regprocedure) THEN
         RAISE EXCEPTION 'Incomplete evidence policy action protections';
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='gccs.evidence_policy_withdrawals'::regclass
+        AND tgname='preserve_evidence_policy_withdrawals' AND tgenabled IN ('O','A')
+        AND tgtype=58 AND tgqual IS NULL AND tgattr=''::int2vector
+        AND tgfoid='gccs.protect_external_reference_history()'::regprocedure) THEN
+        RAISE EXCEPTION 'Incomplete evidence policy withdrawal protections';
     END IF;
 END;
 $install$;

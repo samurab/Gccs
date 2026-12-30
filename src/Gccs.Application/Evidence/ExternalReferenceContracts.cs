@@ -3,7 +3,11 @@ using Gccs.Domain.Evidence;
 namespace Gccs.Application.Evidence;
 
 public sealed record ExternalReferencePolicy(string Mode, int Revision, string Binding, string? PortalUrl, DateTimeOffset ExpiresAt,
-    EvidenceRequirement[]? Requirements = null);
+    EvidenceRequirement[]? Requirements = null)
+{
+    // Recovery remains possible after expiry, subject to the same scope and approval checks.
+    public bool RenewalWindowOpen(DateTimeOffset now) => ExpiresAt - now <= TimeSpan.FromDays(7);
+}
 
 public interface IExternalReferencePolicy
 {
