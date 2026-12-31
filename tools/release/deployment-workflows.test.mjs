@@ -107,3 +107,14 @@ for (const [name, workflow, jobName] of [
     assert.match(job, /Authentication__Customer__Audience="\$FEDRIL_CUSTOMER_AUDIENCE"/);
   });
 }
+
+test("staging generates guarded SQL and both release paths keep one fail-fast session", () => {
+  const prepare = staging.indexOf("node tools/release/prepare-migrations.mjs");
+  assert.ok(prepare > 0 && prepare < staging.indexOf("fedril-migrations.zip"));
+  for (const [workflow, directory] of [[staging, "release-migrations"], [production, "gccs-migrations-production"]]) {
+    const command = workflow.match(/psql -X [^\n]+\n[^\n]+\n[^\n]+/)?.[0];
+    assert.ok(command?.includes("--set ON_ERROR_STOP=on"));
+    const before = command.indexOf(directory + "/001-predeploy-compliance-task-search-index.sql");
+    assert.ok(before > 0 && before < command.indexOf(directory + "/002-ef-core-migrations.sql"));
+  }
+});

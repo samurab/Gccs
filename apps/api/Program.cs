@@ -216,7 +216,7 @@ if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("GccsDa
 {
     using var migrationScope = app.Services.CreateScope();
     var dbContext = migrationScope.ServiceProvider.GetRequiredService<GccsDbContext>();
-    await dbContext.Database.MigrateAsync();
+    await MigrationDriftGuard.MigrateAsync(dbContext);
     await MvpModuleCatalogSeeder.SyncAsync(dbContext);
 }
 

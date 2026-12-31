@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <EmbeddedResource Include="../../infra/database/verify-migration-drift.sql" LogicalName="Gccs.VerifyMigrationDrift.sql" />
     <ProjectReference Include="..\Gccs.Domain\Gccs.Domain.csproj" />
     <ProjectReference Include="..\Gccs.Application\Gccs.Application.csproj" />
   </ItemGroup>
