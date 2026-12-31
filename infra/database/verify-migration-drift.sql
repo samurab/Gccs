@@ -10,6 +10,16 @@ DECLARE
     present boolean;
     mismatch text;
 BEGIN
+    -- A matching definition on an unlogged relation cannot preserve the journal after a crash.
+    IF EXISTS (
+        SELECT FROM pg_class
+        WHERE relnamespace = to_regnamespace('gccs')
+          AND relname IN ('__EFMigrationsHistory','object_write_intents','object_cleanup',
+                          'report_exports','contract_documents','evidence_file_versions')
+          AND (relkind <> 'r' OR relpersistence <> 'p')
+    ) THEN
+        RAISE EXCEPTION 'Migration drift: nonpersistent or unexpected relation type';
+    END IF;
     IF to_regclass('gccs."__EFMigrationsHistory"') IS NOT NULL THEN
         SELECT coalesce(array_agg("MigrationId"::text ORDER BY "MigrationId" COLLATE "C"), ARRAY[]::text[])
           INTO applied FROM gccs."__EFMigrationsHistory";
@@ -35,7 +45,8 @@ BEGIN
     END IF;
 
     IF NOT present THEN
-        IF to_regclass('gccs.object_write_intents') IS NOT NULL OR EXISTS (
+        IF to_regclass('gccs.object_write_intents') IS NOT NULL
+           OR to_regtype('gccs.object_write_intents') IS NOT NULL OR EXISTS (
             SELECT FROM pg_attribute a JOIN pg_class t ON t.oid = a.attrelid
             WHERE t.relnamespace = to_regnamespace('gccs') AND NOT a.attisdropped
               AND t.relname IN ('object_cleanup','report_exports','contract_documents','evidence_file_versions')
@@ -44,7 +55,6 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'Migration drift: object-write schema without history';
         END IF;
-        RETURN;
     END IF;
 
     -- Compare definitions, not just names. Ignore unrelated additive objects.
@@ -94,26 +104,43 @@ BEGIN
         ('index', 'object_write_intents', 'IX_object_write_intents_tenant_id_container_object_name', 'CREATE UNIQUE INDEX "IX_object_write_intents_tenant_id_container_object_name" ON gccs.object_write_intents USING btree (tenant_id, container, object_name)'),
         ('index', 'object_write_intents', 'PK_object_write_intents', 'CREATE UNIQUE INDEX "PK_object_write_intents" ON gccs.object_write_intents USING btree (id)'),
         ('index', 'report_exports', 'IX_report_exports_tenant_id_object_write_intent_id', 'CREATE INDEX "IX_report_exports_tenant_id_object_write_intent_id" ON gccs.report_exports USING btree (tenant_id, object_write_intent_id)')
+    ), collisions AS (
+        -- Index names share a schema namespace. Constraint names are per table.
+        SELECT r.object_name FROM required r
+        JOIN pg_class t ON t.relnamespace = to_regnamespace('gccs') AND t.relname = r.object_name
+        WHERE r.kind = 'index'
+        UNION ALL
+        SELECT r.object_name FROM required r
+        JOIN pg_class t ON t.relnamespace = to_regnamespace('gccs') AND t.relname = r.relation
+        JOIN pg_constraint c ON c.conrelid = t.oid AND c.conname = r.object_name
+        WHERE r.kind = 'constraint'
     ), actual AS (
-    SELECT 'column' AS kind, t.relname AS relation, a.attname AS object_name,
-           format_type(a.atttypid,a.atttypmod) || CASE WHEN a.attnotnull THEN ' NOT NULL' ELSE '' END AS definition
-    FROM pg_attribute a JOIN pg_class t ON t.oid = a.attrelid
-    WHERE t.relnamespace = to_regnamespace('gccs') AND t.relkind = 'r'
-      AND a.attnum > 0 AND NOT a.attisdropped AND NOT a.atthasdef AND a.attidentity = ''
-    UNION ALL
-    SELECT 'constraint', t.relname, c.conname, pg_get_constraintdef(c.oid)
-    FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
-    WHERE t.relnamespace = to_regnamespace('gccs') AND c.contype IN ('p','u','c','f')
-      AND c.convalidated AND NOT EXISTS (
-          SELECT FROM pg_trigger g WHERE g.tgconstraint = c.oid AND g.tgenabled NOT IN ('O','A'))
-    UNION ALL
-    SELECT 'index', t.relname, i.relname, pg_get_indexdef(i.oid)
-    FROM pg_index x JOIN pg_class t ON t.oid = x.indrelid JOIN pg_class i ON i.oid = x.indexrelid
-    WHERE t.relnamespace = to_regnamespace('gccs') AND x.indisvalid AND x.indisready
-)
-    SELECT object_name INTO mismatch FROM (
+        SELECT 'column' AS kind, t.relname AS relation, a.attname AS object_name,
+               format_type(a.atttypid,a.atttypmod) || CASE WHEN a.attnotnull THEN ' NOT NULL' ELSE '' END AS definition
+        FROM pg_attribute a JOIN pg_class t ON t.oid = a.attrelid
+        WHERE t.relnamespace = to_regnamespace('gccs') AND t.relkind = 'r'
+          AND a.attnum > 0 AND NOT a.attisdropped AND NOT a.atthasdef AND a.attidentity = ''
+        UNION ALL
+        SELECT 'constraint', t.relname, c.conname, pg_get_constraintdef(c.oid)
+        FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+        WHERE t.relnamespace = to_regnamespace('gccs') AND c.contype IN ('p','u','c','f')
+          AND c.convalidated AND NOT EXISTS (
+              SELECT FROM pg_trigger g WHERE g.tgconstraint = c.oid AND g.tgenabled NOT IN ('O','A'))
+        UNION ALL
+        SELECT 'index', t.relname, i.relname, pg_get_indexdef(i.oid)
+        FROM pg_index x JOIN pg_class t ON t.oid = x.indrelid JOIN pg_class i ON i.oid = x.indexrelid
+        WHERE t.relnamespace = to_regnamespace('gccs') AND x.indisvalid AND x.indisready
+    ), missing AS (
         SELECT * FROM required EXCEPT SELECT * FROM actual
-    ) missing LIMIT 1;
+    )
+    SELECT object_name INTO mismatch FROM (
+        SELECT object_name FROM collisions WHERE NOT present
+        UNION ALL
+        SELECT object_name FROM missing WHERE present
+    ) differences LIMIT 1;
+    IF FOUND AND NOT present THEN
+        RAISE EXCEPTION 'Migration drift: object-write schema without history (%)', mismatch;
+    END IF;
     IF FOUND THEN
         RAISE EXCEPTION 'Migration drift: missing or changed schema object %', mismatch;
     END IF;

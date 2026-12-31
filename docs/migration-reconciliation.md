@@ -17,11 +17,12 @@ The migration has no destructive downgrade.
 - A fresh database and an ordered prefix of the migration inventory can advance.
   The one permitted historical gap is the object-write ID in the main lineage
   through `20261230192000_AddPortalDecisions`, with no conflicting object-write
-  table or fields. EF adds the missing schema. An existing matching historical
+  table, type, field, index or constraint names. EF adds the missing schema. An existing matching historical
   migration is left intact, including populated fields and audit records.
 - The final history must contain all candidate IDs. The definition check covers
   the historical table fields, seven related nullable columns, foreign keys,
-  key and check constraints, and indexes. It is scoped to those definitions.
+  key and check constraints, and indexes. The history and object-write tables
+  must be permanent, logged tables. These checks are scoped to those definitions.
   It does not validate every database object, data value or privilege.
 - Direct EF CLI commands, old release bundles and the pinned legacy rollback
   workflow do not acquire these safeguards automatically. Do not use those paths

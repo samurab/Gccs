@@ -21,7 +21,7 @@ public sealed class StagingEnvironmentTests
         Assert.Contains("migrations script --idempotent", workflow);
         Assert.Contains("Apply staging migrations through approved CI/CD", workflow);
         Assert.Contains("STAGING_DATABASE_URL", workflow);
-        Assert.Contains("psql \"$STAGING_DATABASE_URL\" --set ON_ERROR_STOP=on", workflow);
+        Assert.Contains("psql -X \"$STAGING_DATABASE_URL\" --set ON_ERROR_STOP=on", workflow);
         Assert.True(
             workflow.IndexOf("Apply staging migrations through approved CI/CD", StringComparison.Ordinal) <
             workflow.IndexOf("Deploy staging API App Service", StringComparison.Ordinal),

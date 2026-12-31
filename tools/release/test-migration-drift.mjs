@@ -9,6 +9,10 @@ assert.ok(process.env.PGHOST === "127.0.0.1" || process.env.PGHOST?.startsWith("
 const script = readFileSync(process.argv[2], "utf8").replace(/^\uFEFF/, "");
 const { predeploy, migrations } = prepareMigrations(script);
 const bundle = predeploy + "\n" + migrations;
+const protections = readFileSync(new URL("../../infra/database/customer-held-reference-protections.sql", import.meta.url), "utf8");
+const protectionStep = migrations.indexOf(protections);
+assert.ok(protectionStep > migrations.indexOf(script) && migrations.includes(script));
+assert.ok(protectionStep + protections.length <= migrations.lastIndexOf("BEGIN READ ONLY;"));
 const intent = "20261018171852_AddDurableObjectWriteIntents";
 const start = script.lastIndexOf("START TRANSACTION;", script.indexOf(intent));
 const end = script.indexOf("COMMIT;", script.lastIndexOf(intent)) + "COMMIT;".length;
@@ -43,6 +47,7 @@ function database() {
 const fresh = database();
 fresh(bundle);
 const expected = fresh(history);
+assert.equal(fresh("SELECT gccs.external_reference_protections_ready()"), "t");
 assert.ok(expected.includes(intent));
 assert.equal(fresh("SELECT count(*) FROM gccs.external_reference_policies"), "0");
 console.log("Fresh schema and disabled evidence policies passed");
@@ -103,3 +108,28 @@ for (const [originalSql, driftedSql, reason] of [
   blocked(malformed, reason);
 }
 console.log("Changed type, index uniqueness and check constraint blocked");
+
+// A partial installation may reserve names without adding any intent columns.
+for (const conflict of [
+  'CREATE INDEX "IX_object_cleanup_object_write_intent_id" ON gccs.object_cleanup (id)',
+  'ALTER TABLE gccs.contract_documents ADD CONSTRAINT ck_contract_documents_intent_pair CHECK (true)',
+  "CREATE TYPE gccs.object_write_intents AS ENUM ('synthetic')"
+]) {
+  const collision = database();
+  collision(previous + fixture + conflict + ";");
+  blocked(collision, /schema without history/);
+}
+console.log("Index, constraint and type collisions blocked before migration");
+
+// PostgreSQL requires all tables referencing an unlogged table to be unlogged too.
+for (const ddl of [
+  script.replace('CREATE TABLE IF NOT EXISTS gccs."__EFMigrationsHistory"',
+    'CREATE UNLOGGED TABLE IF NOT EXISTS gccs."__EFMigrationsHistory"'),
+  script.replaceAll("CREATE TABLE gccs.", "CREATE UNLOGGED TABLE gccs.")
+]) {
+  assert.notEqual(ddl, script);
+  const unsafe = database();
+  unsafe(ddl + fixture);
+  blocked(unsafe, /nonpersistent/);
+}
+console.log("Unlogged migration history and object-write storage blocked");

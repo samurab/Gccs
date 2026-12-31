@@ -1692,11 +1692,14 @@ public sealed class ProductionReadinessChecklistTests
         Assert.Contains("--draft=false", stagingWorkflow);
         Assert.Contains("Immutable semantic release tags", stagingWorkflow);
         Assert.Contains("release-control.mjs migration-diff", stagingWorkflow);
-        var protectionStep = stagingWorkflow.IndexOf(
-            "cat infra/database/customer-held-reference-protections.sql >> \"$RUNNER_TEMP/gccs-staging-migrations.sql\"", StringComparison.Ordinal);
-        Assert.True(protectionStep > stagingWorkflow.IndexOf("migrations script --idempotent", StringComparison.Ordinal));
-        Assert.True(protectionStep < stagingWorkflow.IndexOf("cp \"$RUNNER_TEMP/gccs-staging-migrations.sql\"", StringComparison.Ordinal));
+        var generate = stagingWorkflow.IndexOf("migrations script --idempotent", StringComparison.Ordinal);
+        var prepare = stagingWorkflow.IndexOf(
+            "node tools/release/prepare-migrations.mjs \"$RUNNER_TEMP/gccs-ef.sql\" \"$RUNNER_TEMP/release-migrations\"", StringComparison.Ordinal);
+        var package = stagingWorkflow.IndexOf("(cd \"$RUNNER_TEMP/release-migrations\" && zip", StringComparison.Ordinal);
+        Assert.True(generate >= 0 && generate < prepare && prepare < package);
+        Assert.Contains("release-migrations/002-ef-core-migrations.sql", stagingWorkflow);
         Assert.Contains("gccs-migrations-production/002-ef-core-migrations.sql", productionWorkflow);
+        Assert.Contains("customer-held-reference-protections.sql", ReadText("tools", "release", "prepare-migrations.mjs"));
         Assert.Contains(".commit.verification.verified", stagingWorkflow);
 
         Assert.Contains("APPROVED_RELEASE_MANIFEST: docs/release/approved-release.json", productionWorkflow);
