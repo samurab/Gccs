@@ -5,7 +5,7 @@
 ### Implemented
 
 - `release/version.json` is the canonical application SemVer source.
-- `apps/web/package.json` and `Directory.Build.props` must match the canonical version; CI executes `npm run check:release-control` to detect drift.
+- The root and web packages, their lockfile entries and .NET build versions must match the canonical version. CI checks them with `npm run check:release-control` and checks the OpenAPI version in `npm run test:release-control`.
 - Staging builds environment-neutral API and web artifacts once, generates the idempotent migration bundle and SPDX SBOM, records SHA-256 digests, deploys those bytes, and publishes candidate assets only after staging health succeeds.
 - The web application loads public environment configuration from `runtime-config.js`. API URLs and Microsoft identity identifiers are no longer required to be compiled into the JavaScript bundle.
 - `.github/workflows/production-release.yml` downloads the staged candidate assets, checks every digest against `docs/release/approved-release.json`, verifies protected candidate and final tags point to the same GitHub-verified main commit, and promotes the staged bytes without rebuilding them.
@@ -41,9 +41,15 @@ Use `MAJOR.MINOR.PATCH`:
 - Candidate and final tags for one release must be immutable direct commit tags governed by the repository's `v*` tag ruleset. They must point to the same GitHub-verified commit on `main`.
 - A version number is an identity and compatibility signal, not deployment approval. Only the approved release manifest and protected production environment grant deployment eligibility.
 
+## Transition from 0.1.1 to 1.0.0
+
+The default report generation contract rejects requests without a key on five previously optional routes. This triggers the major version rule. SPRS already required a key. Existing 0.2.x tags retain their original history. Use a fresh candidate identity on the verified merged commit. Keep the current production approval and rollback references intact until a separate promotion review.
+
+Before promotion, complete the [report client transition](../api/README.md#report-client-transition-for-100) and verify the staged bundle against the deployed production tag as well as the rollback reference. A local build cannot be substituted for the tagged and attested staging assets.
+
 ## Release Procedure
 
-1. Update `release/version.json`, `apps/web/package.json`, the matching workspace entry in `package-lock.json`, and `Directory.Build.props` in one pull request.
+1. Update `release/version.json`, `package.json`, `apps/web/package.json`, the root and web versions in `package-lock.json`, `docs/api/openapi.yaml` and `Directory.Build.props` in one pull request. Append `.0` to the stable version for AssemblyVersion and FileVersion.
 2. Run `npm run check:release-control`, `npm run test:release-control`, the applicable web and API suites, and release-level verification.
 3. Merge the verified change to `main`.
 4. Create and push a protected candidate tag, for example:

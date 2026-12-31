@@ -12,6 +12,16 @@ The source-of-truth API contract is [`openapi.yaml`](openapi.yaml).
 
 The browser stores a digest of the request scope and the random key in session storage until success. A same-tab reload can recover the operation when the user selects the same inputs again. The app does not restore notes or automatically resubmit. If storage is blocked, generation stops before sending. If the tab is closed, storage is cleared or an earlier request had no key, check report history before retrying.
 
+### Report client transition for 1.0.0
+
+The route paths stay the same. The breaking change affects compliance status, CMMC readiness, subcontractor compliance, labor compliance and evidence packages. SPRS continues to require its key. Report reads and PDF exports keep their existing contracts.
+
+1. Inventory scheduled jobs, integrations and browser clients. Before cutover, update every writer to persist a random key per intended report and forward it through every proxy. Older servers may ignore that header. Until all servers support replay, reconcile uncertain outcomes in history before retrying.
+2. The production workflow installs the API before the web client. Coordinate a pause in report generation across that interval. Let in-flight requests finish and reconcile unresolved requests by tenant, actor, inputs and time. Record unresolved cases for review. Do not regenerate them automatically.
+3. After the new client is available, reload old tabs. For a missing-key HTTP 400, check history for any earlier successful attempt and submit only if a snapshot is still needed. Never manufacture a fresh key per transport retry.
+4. Before resuming writers, test all six routes with synthetic data in staging. Confirm an unkeyed request is rejected, a repeated keyed request returns the original report, and a changed payload with the same key conflicts. Verify one snapshot and one creation audit event per successful operation. Check that a different tenant cannot retrieve that snapshot.
+5. Keep strict mode enabled. If an integration cannot migrate, hold its traffic. Use the temporary rollback below only after explicit operational approval, with an owner and an end time. Disable automatic unkeyed retries and reconcile history before restoring strict mode.
+
 ### Migration and rollback
 
 1. Update clients and retry middleware before upgrading the API. Confirm proxies forward `Idempotency-Key` unchanged and a retry returns the original report ID. Check history for any pending requests from older clients before generating a replacement.
