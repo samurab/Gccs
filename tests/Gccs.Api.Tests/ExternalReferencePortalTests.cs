@@ -148,6 +148,17 @@ public sealed partial class ExternalReferenceEndpointTests
             var pending = await Read(reviewer);
             Assert.Equal(Portal, pending.Portal!.CurrentUrl);
             Assert.False(pending.CanRequest);
+            // The renewal writer also serves instances with portal configuration switched off.
+            // Both writers must enforce exclusion independently of the browser and feature flags.
+            var accepted = await db.Database.SqlQuery<bool>($"""
+                SELECT gccs.apply_evidence_policy_action({tenant},{custodian},
+                    (SELECT max(sequence) FROM gccs.external_reference_policies WHERE tenant_id={tenant}),
+                    'Requested',NULL) AS "Value"
+                """).SingleAsync();
+            Assert.False(accepted);
+            Assert.False(await db.Database.SqlQuery<bool>($"""
+                SELECT EXISTS(SELECT FROM gccs.evidence_policy_actions WHERE tenant_id={tenant}) AS "Value"
+                """).SingleAsync());
             await Send(client, operation == "withdraw" ? custodian : reviewer, AdminPath + "/portal-" + operation,
                 new { current.Binding, requestId = pending.Portal.Pending!.Id }, 204);
         }

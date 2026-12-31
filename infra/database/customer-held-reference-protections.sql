@@ -1,6 +1,11 @@
 -- Install after the customer-held EF migrations. This single statement either installs the
--- complete set or fails. Only the exact prior policy writer is eligible for upgrade. Preserve both journals.
+-- complete set or fails. Only reviewed policy writers are eligible for upgrade. Preserve all journals.
 DO $install$
+DECLARE
+    writer_hash text;
+    initial_writer constant text := '2310b8f32b7b28e938f7230fd54688c032aebae8f88fdf28cb6a3ae063f97d82';
+    withdrawal_writer constant text := '4cb72bac7a5a1589b5f2ec28236f4a30aa069f83804fe71764de870a2316471c';
+    current_writer constant text := '9f3e62fbc0a2b8d2eba4f4c80050a21832d4000a96bc923ba9eecf09566061ad';
 BEGIN
     LOCK TABLE gccs.external_reference_policies, gccs.users, gccs.tenant_memberships,
         gccs.external_references, gccs.external_reference_invalidations IN SHARE ROW EXCLUSIVE MODE;
@@ -138,26 +143,29 @@ BEGIN
     END IF;
     -- No runtime INSERT on any journal. Grant EXECUTE separately to the reviewed
     -- application role only. The service supplies authenticated identities, never HTTP fields.
-    IF to_regprocedure('gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid)') IS NULL THEN
+    SELECT encode(sha256(convert_to(replace(prosrc,chr(13),''),'UTF8')),'hex') INTO writer_hash
+    FROM pg_proc WHERE oid=to_regprocedure('gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid)');
+    IF writer_hash IS NULL THEN
         CREATE TRIGGER preserve_evidence_policy_actions
             BEFORE UPDATE OR DELETE OR TRUNCATE ON gccs.evidence_policy_actions
             FOR EACH STATEMENT EXECUTE FUNCTION gccs.protect_external_reference_history();
+    ELSIF writer_hash NOT IN (initial_writer, withdrawal_writer, current_writer)
+        OR EXISTS (SELECT FROM pg_proc WHERE oid=to_regprocedure('gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid)')
+            AND (NOT prosecdef OR (writer_hash <> current_writer AND proowner <> current_user::regrole))) THEN
+        RAISE EXCEPTION 'Review existing evidence policy writer before upgrade';
     END IF;
-    IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='gccs.evidence_policy_withdrawals'::regclass
-        AND tgname='preserve_evidence_policy_withdrawals') THEN
-        -- Fail closed on an unrecognized installation. An in-place upgrade retains reviewed grants.
-        IF EXISTS (SELECT FROM pg_proc WHERE oid=to_regprocedure('gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid)')
-            AND (proowner <> current_user::regrole OR NOT prosecdef OR
-              EXISTS (SELECT FROM aclexplode(COALESCE(proacl,acldefault('f',proowner))) acl
-                      WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE') OR
-              encode(sha256(convert_to(replace(prosrc,chr(13),''),'UTF8')),'hex') <>
-              '2310b8f32b7b28e938f7230fd54688c032aebae8f88fdf28cb6a3ae063f97d82')) THEN
-            RAISE EXCEPTION 'Review existing evidence policy writer before upgrade';
-        END IF;
+    IF writer_hash IS NULL OR writer_hash = initial_writer THEN
         CREATE TRIGGER preserve_evidence_policy_withdrawals
             BEFORE UPDATE OR DELETE OR TRUNCATE ON gccs.evidence_policy_withdrawals
             FOR EACH STATEMENT EXECUTE FUNCTION gccs.protect_external_reference_history();
-
+    END IF;
+    -- CREATE OR REPLACE preserves reviewed role grants. Reject public execution before upgrading.
+    IF writer_hash IS NULL OR writer_hash <> current_writer THEN
+        IF EXISTS (SELECT FROM pg_proc p, LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) acl
+            WHERE p.oid=to_regprocedure('gccs.apply_evidence_policy_action(uuid,uuid,bigint,text,uuid)')
+              AND acl.grantee=0 AND acl.privilege_type='EXECUTE') THEN
+            RAISE EXCEPTION 'Evidence policy writer cannot be public';
+        END IF;
         CREATE OR REPLACE FUNCTION gccs.apply_evidence_policy_action(
             scope_id uuid, actor uuid, source_seq bigint, operation text, requested uuid)
         RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $writer$
@@ -201,6 +209,15 @@ BEGIN
             SELECT count(*)+1 INTO next_revision FROM gccs.external_reference_policies WHERE tenant_id=scope_id;
             IF (source->>'revision')::int IS DISTINCT FROM next_revision-1 THEN RETURN false; END IF;
 
+            -- A portal change and a renewal cannot both target this revision, even
+            -- when the caller has portal configuration switched off.
+            stamp := clock_timestamp();
+            IF operation IN ('Requested','Approved') AND (source->>'expiresAt')::timestamptz > stamp
+                AND EXISTS (SELECT FROM gccs.portal_decisions d
+                    WHERE d.tenant_id=scope_id AND d.policy_sequence=source_seq AND d.action='PortalRequested'
+                      AND d.occurred_at + interval '24 hours' > stamp
+                      AND NOT EXISTS (SELECT FROM gccs.portal_decisions r WHERE r.request_id=d.id))
+            THEN RETURN false; END IF;
             IF operation IN ('Requested','Approved') AND
                ((source->>'expiresAt')::timestamptz <= stamp + interval '168 hours') IS NOT TRUE
             THEN RETURN false; END IF;
