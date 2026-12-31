@@ -106,28 +106,57 @@ public sealed class CmmcReadinessReportTests : IClassFixture<WebApplicationFacto
             audit.EntityType == "Report" && audit.Action == AuditAction.Created && audit.MetadataJson.Contains("CmmcReadiness", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public async Task Compatibility_setting_preserves_independent_unkeyed_snapshots()
+    [Theory]
+    [InlineData("compliance-status")]
+    [InlineData("cmmc-readiness")]
+    [InlineData("subcontractor-compliance")]
+    [InlineData("labor-compliance")]
+    [InlineData("evidence-packages")]
+    public async Task Compatibility_setting_preserves_independent_unkeyed_snapshots(string route)
     {
-        var ids = StoryIds.ForCase("legacy-reports");
-        await using var host = CreateFactory("legacy-reports", db => SeedScenario(db, ids));
+        var ids = StoryIds.ForCase($"legacy-{route}");
+        await using var host = CreateFactory($"legacy-{route}", db =>
+        {
+            SeedScenario(db, ids);
+            db.Set<EvidenceControlEntity>().Add(new EvidenceControlEntity
+                { EvidenceItemId = ids.EvidenceItemId, ControlId = "AC.L1-3.1.1" });
+        });
         await using var legacy = host.WithWebHostBuilder(builder =>
             builder.UseSetting("Reports:RequireIdempotencyKey", "false"));
         using var client = legacy.CreateClient();
         var actor = Guid.NewGuid();
-        for (var attempt = 0; attempt < 2; attempt++)
+        var query = route == "cmmc-readiness" ? $"?assessmentId={ids.AssessmentId}" : "";
+        async Task<HttpResponseMessage> Send(string? key)
         {
-            using var request = CreateRequest<object?>(HttpMethod.Post, "/api/reports/compliance-status",
-                null, ids.TenantId, Permission.ManageReports);
+            using var request = route == "compliance-status"
+                ? CreateRequest<object?>(HttpMethod.Post, "/api/reports/compliance-status",
+                    null, ids.TenantId, Permission.ManageReports)
+                : CreateRequest(HttpMethod.Post, $"/api/reports/{route}{query}",
+                    new { classification = new { classification = "Unclassified" }, controlIds = new[] { "AC.L1-3.1.1" }, title = "Synthetic" },
+                    ids.TenantId, Permission.ManageReports, Permission.ViewEvidence);
             request.Headers.Remove("Idempotency-Key");
             request.Headers.Remove("X-Gccs-Dev-User");
             request.Headers.Add("X-Gccs-Dev-User", actor.ToString());
-            using var response = await client.SendAsync(request);
+            if (key is not null) request.Headers.Add("Idempotency-Key", key);
+            return await client.SendAsync(request);
+        }
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var response = await Send(null);
             Assert.Equal(HttpStatusCode.Created, response.StatusCode);
             Assert.False(response.Headers.Contains("Idempotency-Replayed"));
         }
+
+        using var first = await Send("transition");
+        using var retry = await Send("transition");
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, retry.StatusCode);
+        Assert.Equal("true", retry.Headers.GetValues("Idempotency-Replayed").Single());
+        Assert.Equal(await first.Content.ReadAsStringAsync(), await retry.Content.ReadAsStringAsync());
         using var scope = legacy.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        Assert.Equal(3, await db.Reports.CountAsync());
         Assert.Equal(2, await db.Reports.CountAsync(x => x.IdempotencyKey == null));
     }
 

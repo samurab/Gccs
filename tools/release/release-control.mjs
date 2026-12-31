@@ -193,6 +193,39 @@ export function validateApprovedRelease(manifest, { production = false } = {}) {
   return manifest;
 }
 
+export function validateBuildVersions(version, lock, buildProps) {
+  for (const [name, actual] of [
+    ["package-lock.json", lock.version],
+    ["package-lock.json root package", lock.packages?.[""]?.version],
+    ["package-lock.json apps/web", lock.packages?.["apps/web"]?.version]
+  ]) {
+    if (actual !== version) fail(`${name} version ${actual ?? "missing"} does not match ${version}`);
+  }
+
+  // This check runs before dependency installation. Accept the repository's
+  // literal property groups only, without evaluating MSBuild conditions or imports.
+  const xml = buildProps.replace(/<!--[\s\S]*?-->/g, "").trim();
+  const group = /^<Project>\s*<PropertyGroup>([\s\S]*)<\/PropertyGroup>\s*<\/Project>$/.exec(xml);
+  const fields = new Map();
+  const remaining = group?.[1].replace(/<([A-Za-z_]\w*)>([^<]*)<\/\1>/g, (_, name, value) => {
+    const key = name.toLowerCase();
+    if (fields.has(key)) fail(`Directory.Build.props contains duplicate ${name}`);
+    fields.set(key, value.trim());
+    return "";
+  });
+  if (remaining?.trim() !== "") fail("Directory.Build.props must use one unconditional group of literal properties");
+
+  for (const [field, expected] of [
+    ["Version", version],
+    ["AssemblyVersion", `${version}.0`],
+    ["FileVersion", `${version}.0`]
+  ]) {
+    if (fields.get(field.toLowerCase()) !== expected) {
+      fail(`Directory.Build.props must contain exactly one ${field} equal to ${expected}`);
+    }
+  }
+}
+
 export async function checkRepositoryVersions() {
   const releaseVersion = JSON.parse(await readFile(releaseVersionPath, "utf8")).version;
   if (!stableVersionPattern.test(releaseVersion)) fail(`Invalid release/version.json version: ${releaseVersion}`);
@@ -207,11 +240,9 @@ export async function checkRepositoryVersions() {
     fail(`package.json version ${rootPackage.version} does not match ${releaseVersion}`);
   }
 
+  const lock = JSON.parse(await readFile(resolve(repositoryRoot, "package-lock.json"), "utf8"));
   const buildProps = await readFile(resolve(repositoryRoot, "Directory.Build.props"), "utf8");
-  const versionMatch = /<Version>([^<]+)<\/Version>/.exec(buildProps);
-  if (versionMatch?.[1] !== releaseVersion) {
-    fail(`Directory.Build.props version ${versionMatch?.[1] ?? "missing"} does not match ${releaseVersion}`);
-  }
+  validateBuildVersions(releaseVersion, lock, buildProps);
 
   validateApprovedRelease(JSON.parse(await readFile(approvedReleasePath, "utf8")));
   return releaseVersion;

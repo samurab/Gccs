@@ -17,6 +17,12 @@ using Xunit;
 
 namespace Gccs.Api.Tests;
 
+// A concurrent web host can expire this fixed-clock package using wall time
+// and append an unrelated audit event while the rollback assertions run.
+[CollectionDefinition("Portal review rollback", DisableParallelization = true)]
+public sealed class PortalReviewRollbackCollection;
+
+[Collection("Portal review rollback")]
 public sealed class ApprovedPackagePortalReviewPostgresTests
 {
     [PostgresFact]

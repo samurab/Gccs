@@ -6,12 +6,53 @@ import test from "node:test";
 import {
   createArtifactMetadata,
   validateApprovedRelease,
+  validateBuildVersions,
   validateCandidate,
   validateMigrationDeletions,
   validateMigrationDiff,
   validateMigrationSources,
   verifyReleaseBundle
 } from "./release-control.mjs";
+
+test("checks every application lockfile and .NET version independently", () => {
+  const version = "1.2.3";
+  const lock = { version, packages: { "": { version }, "apps/web": { version }, "node_modules/example": { version: "0.1.0" } } };
+  const props = `<Project>
+    <PropertyGroup>
+      <Version>1.2.3</Version>
+      <AssemblyVersion>1.2.3.0</AssemblyVersion>
+      <FileVersion>1.2.3.0</FileVersion>
+    </PropertyGroup>
+  </Project>`;
+  validateBuildVersions(version, lock, props);
+  for (const entry of [lock, lock.packages[""], lock.packages["apps/web"]]) {
+    entry.version = "1.2.2";
+    assert.throws(() => validateBuildVersions(version, lock, props), /package-lock/);
+    entry.version = version;
+  }
+  for (const field of ["Version", "AssemblyVersion", "FileVersion"]) {
+    const stale = props.replace(`<${field}>1.2.3`, `<${field}>1.2.2`);
+    assert.throws(() => validateBuildVersions(version, lock, stale), /Directory.Build.props/);
+  }
+  const file = "<FileVersion>1.2.3.0</FileVersion>";
+  validateBuildVersions(version, lock, props.replace(file, `<!-- <FileVersion>0.2.0.0</FileVersion> -->${file}`));
+  for (const changed of [
+    props.replace(file, ""),
+    props.replace(file, file + file),
+    props.replace(file, `<!-- ${file} -->`),
+    props.replace(file, `${file}<FileVersion Condition="true">0.2.0.0</FileVersion>`),
+    props.replace(file, `${file}<fileversion>0.2.0.0</fileversion>`),
+    props.replace("<PropertyGroup>", '<PropertyGroup Condition="false">')
+  ]) {
+    assert.throws(() => validateBuildVersions(version, lock, changed), /Directory.Build.props/);
+  }
+});
+
+test("the published OpenAPI contract identifies the release under test", async () => {
+  const { version } = JSON.parse(await readFile(new URL("../../release/version.json", import.meta.url), "utf8"));
+  const spec = await readFile(new URL("../../docs/api/openapi.yaml", import.meta.url), "utf8");
+  assert.equal(spec.match(/^info:\r?\n(?:  .*\r?\n)*?  version: (\S+)$/m)?.[1], version);
+});
 
 test("validates SemVer release candidates against the application version", () => {
   validateCandidate("v1.2.3-rc.4", "a".repeat(40), "1.2.3");
