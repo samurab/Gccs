@@ -29,8 +29,17 @@ public sealed class EfEvidenceRenewalNotifications(GccsDbContext db, TimeProvide
     private sealed record Recipient(Guid User, Guid Membership, string Email, bool EmailEnabled);
     private sealed record Snapshot(AdministrationSource Source, Recipient[] Members, DateTimeOffset Now)
     {
-        public RenewalAlert? Due(Recipient member) => RenewalAlert.Due(Source, Now, member.User, member.Membership,
-            Source.Request is { } request && Members.Any(m => m.Membership == request.Membership && m.User == request.Actor));
+        public RenewalAlert? Due(Recipient member)
+        {
+            var alert = RenewalAlert.Due(Source, Now, member.User, member.Membership,
+                Source.Request is { } request && Members.Any(m => m.Membership == request.Membership && m.User == request.Actor));
+
+            // Evaluate eligibility at full precision. Only the notice deadline must match
+            // the microseconds persisted by PostgreSQL when rechecking delivery and inbox visibility.
+            if (alert?.Deadline is not { } deadline) return alert;
+            var remainder = deadline.Ticks % TimeSpan.TicksPerMicrosecond;
+            return remainder == 0 ? alert : alert with { Deadline = deadline.AddTicks(-remainder) };
+        }
 
         public bool Current(EvidenceNotice item, Recipient member)
         {

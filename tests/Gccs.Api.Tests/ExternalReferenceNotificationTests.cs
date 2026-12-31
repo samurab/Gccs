@@ -17,7 +17,8 @@ public sealed partial class ExternalReferenceEndpointTests
     private sealed class Clock : TimeProvider
     {
         public TimeSpan Offset;
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow + Offset;
+        public DateTimeOffset? FixedNow { get; set; }
+        public override DateTimeOffset GetUtcNow() => FixedNow ?? DateTimeOffset.UtcNow + Offset;
     }
 
     private sealed class SyntheticSender : IAssignmentEmailSender
@@ -48,6 +49,53 @@ public sealed partial class ExternalReferenceEndpointTests
             services.AddScoped<IAssignmentNotificationRepository, EfAssignmentNotificationRepository>();
             services.AddScoped<AssignmentNotificationService>();
         });
+    }
+
+    [PolicyDatabaseFact]
+    [Trait("Category", "PostgresIntegration")]
+    public async Task Expiring_notices_survive_Postgres_precision_without_changing_policy_expiry()
+    {
+        var expiry = new DateTimeOffset(DateTime.UtcNow.Date.AddDays(2).AddTicks(1234567));
+        var clock = new Clock { FixedNow = expiry.AddDays(-1) };
+        var mail = new SyntheticSender();
+        await using var factory = NotificationFactory(clock, mail);
+        using var client = factory.CreateClient();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        await Update(factory, d => d.TenantMemberships.Single(m => m.Id == replacementId).RoleName = RoleCatalog.Contributor);
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO gccs.external_reference_policies(payload) VALUES ('Enabled')");
+        await SeedPolicy(db, tenant, clause, false, expiry.UtcDateTime);
+        await SeedPolicy(db, other, otherClause, true, expiry.UtcDateTime);
+
+        async Task Tick(Guid id)
+        {
+            using var job = factory.Services.CreateScope();
+            await job.ServiceProvider.GetRequiredService<IEvidenceRenewalProcessor>().ProcessAsync(id, default);
+        }
+        async Task<NotificationCenterItemDto[]> Inbox(Guid id) =>
+            (await Send(client, reviewer, "/api/notifications", null, 200, id))
+                .Deserialize<NotificationCenterItemDto[]>(JsonSerializerOptions.Web)!;
+
+        foreach (var id in new[] { tenant, other })
+        {
+            await Tick(id);
+            await Tick(id);
+        }
+        Assert.Equal(4, mail.Mail.Count);
+        Assert.All(mail.Mail, m => Assert.Equal(RenewalNoticeKind.Expiring, m.Renewal!.Kind));
+        foreach (var id in new[] { tenant, other })
+        {
+            var rows = await db.Set<EvidenceNotice>().AsNoTracking().Where(n => n.TenantId == id).ToArrayAsync();
+            Assert.Equal(2, rows.Length);
+            Assert.All(rows, n => Assert.Equal("Sent", n.EmailState));
+            var view = (await Send(client, reviewer, AdminPath, null, 200, id))
+                .Deserialize<AdministrationView>(JsonSerializerOptions.Web)!;
+            Assert.Equal(expiry, view.ExpiresAt);
+            clock.FixedNow = expiry.AddTicks(-1);
+            Assert.Single(await Inbox(id));
+            clock.FixedNow = expiry;
+            Assert.Empty(await Inbox(id));
+        }
     }
 
     [PolicyDatabaseFact]

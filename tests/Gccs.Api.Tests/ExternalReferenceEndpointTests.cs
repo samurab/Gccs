@@ -921,14 +921,14 @@ public sealed partial class ExternalReferenceEndpointTests(WebApplicationFactory
         await Send(client, reviewer, AdminPath, null, 404, other);
     }
 
-    private async Task SeedPolicy(GccsDbContext db, Guid owner, Guid parent, bool portal)
+    private async Task SeedPolicy(GccsDbContext db, Guid owner, Guid parent, bool portal, DateTime? expiresAt = null)
     {
         var fields = new Dictionary<string, object>
         {
             ["tenantId"] = owner, ["contractClauseId"] = parent, ["obligationId"] = obligation,
             ["enabled"] = true, ["revision"] = 1, ["mode"] = portal ? "ApprovedPortal" : "ManualLookup",
             ["approvalId"] = "original", ["manualTransferApproved"] = true,
-            ["noticeVersion"] = NoCuiNotice.CurrentVersion, ["expiresAt"] = DateTime.UtcNow.AddDays(portal ? -1 : 2)
+            ["noticeVersion"] = NoCuiNotice.CurrentVersion, ["expiresAt"] = expiresAt ?? DateTime.UtcNow.AddDays(portal ? -1 : 2)
         };
         if (portal)
         {
