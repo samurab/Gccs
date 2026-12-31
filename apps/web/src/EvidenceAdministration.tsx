@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { parsePolicy, type PolicySummary, ReferenceDenied, requestReference, validPortalPage } from "./lib/customerHeldEvidence";
 import "./customerHeldEvidence.css";
 
+export const evidenceNotificationOpened = "fedril:evidence-notification-opened";
 const path = "/api/external-references/administration";
 const labels = {
   "portal-request": "Request portal approval", "portal-approve": "Approve portal", "portal-withdraw": "Withdraw portal request",
@@ -21,7 +22,54 @@ export function EvidenceAdministration() {
   const portal = view?.portal;
   const proposal = portal?.pending;
   const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
+  const passive = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    active.current?.abort();
+    passive.current?.abort();
+  }, []);
+
+  // Only synchronize an explicitly opened panel. A rejection or withdrawal
+  // changes the pending request and history without changing policy revision.
+  const synchronize = useEffectEvent(async () => {
+    if (!view || active.current || document.hidden) return;
+    passive.current?.abort();
+    const controller = new AbortController();
+    passive.current = controller;
+    const { signal } = controller;
+    try {
+      const latest = parsePolicy(await requestReference(path, signal));
+      if (signal.aborted || JSON.stringify(latest) === JSON.stringify(view)) return;
+      setView(latest);
+      setCheckedAt(Date.now());
+      setMessage("Authorization updated. Review the current details.");
+    } catch (error) {
+      if (signal.aborted) return;
+      setView(undefined);
+      setMessage(error instanceof ReferenceDenied
+        ? "Evidence administration is unavailable for this account or policy."
+        : "Could not verify the current state. Refresh before trying again.");
+    } finally {
+      if (passive.current === controller) passive.current = null;
+    }
+    setDecision(undefined);
+    setValidated(false);
+    setUrl("");
+    setApproved(false);
+  });
+
+  useEffect(() => {
+    const refresh = () => void synchronize();
+    const timer = window.setInterval(refresh, 30000);
+    window.addEventListener("focus", refresh);
+    window.addEventListener(evidenceNotificationOpened, refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener(evidenceNotificationOpened, refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
 
   // Invalidate time-sensitive actions when the decision window or policy expires.
   useEffect(() => {
@@ -32,6 +80,7 @@ export function EvidenceAdministration() {
     if (opensAt && opensAt > checkedAt) deadlines.push(opensAt);
     if (!deadlines.length) return;
     const timer = window.setTimeout(() => {
+      passive.current?.abort();
       setDecision(undefined);
       setView(undefined);
       setApproved(false);
@@ -42,6 +91,7 @@ export function EvidenceAdministration() {
 
   async function load(action?: Decision) {
     if (active.current) return;
+    passive.current?.abort();
     const controller = new AbortController();
     active.current = controller;
     const { signal } = controller;

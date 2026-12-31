@@ -33,16 +33,12 @@ public sealed partial class ExternalReferenceEndpointTests
         }
     }
 
-    [PolicyDatabaseFact]
-    [Trait("Category", "PostgresIntegration")]
-    public async Task Renewal_notifications_are_scoped_durable_and_rechecked()
+    private Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> NotificationFactory(Clock clock, SyntheticSender mail)
     {
         var cs = new Npgsql.NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("GCCS_TEST_POLICY_DATABASE"));
         Assert.Equal("evidence_policy_test", cs.Database);
         Assert.True(cs.Host is "127.0.0.1" or "localhost" || cs.Host!.StartsWith('/'));
-        var clock = new Clock();
-        var mail = new SyntheticSender();
-        await using var factory = Factory(true, cs.ConnectionString, services =>
+        return Factory(true, cs.ConnectionString, services =>
         {
             services.AddSingleton<TimeProvider>(clock);
             services.AddSingleton<IAssignmentEmailSender>(mail);
@@ -52,6 +48,79 @@ public sealed partial class ExternalReferenceEndpointTests
             services.AddScoped<IAssignmentNotificationRepository, EfAssignmentNotificationRepository>();
             services.AddScoped<AssignmentNotificationService>();
         });
+    }
+
+    [PolicyDatabaseFact]
+    [Trait("Category", "PostgresIntegration")]
+    public async Task Concurrent_evidence_reads_commit_one_acknowledgement_and_audit()
+    {
+        await using var factory = NotificationFactory(new Clock(), new SyntheticSender());
+        using var client = factory.CreateClient();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO gccs.external_reference_policies(payload) VALUES ('Enabled')");
+        await SeedPolicy(db, tenant, clause, true);
+        var id = Guid.NewGuid();
+        db.Set<EvidenceNotice>().Add(new EvidenceNotice
+        {
+            Id = id, TenantId = tenant, MembershipId = reviewerId,
+            PolicySequence = await db.Database.SqlQuery<long>(
+                $"SELECT sequence AS \"Value\" FROM gccs.external_reference_policies WHERE tenant_id={tenant}").SingleAsync(),
+            EventId = Guid.NewGuid(), Kind = nameof(RenewalNoticeKind.PortalWithdrawn),
+            CreatedAt = DateTimeOffset.UtcNow, EmailState = "Suppressed"
+        });
+        await db.SaveChangesAsync();
+        var notices = db.Set<EvidenceNotice>().AsNoTracking().Where(n => n.Id == id);
+        var events = db.AuditLogEntries.AsNoTracking().Where(a => a.TenantId == tenant && a.EntityId == id.ToString());
+        var path = $"/api/notifications/{id}/read";
+        await Send(client, reviewer, path, new {}, 404, other);
+        await Send(client, custodian, path, new {}, 404);
+        using (var failure = factory.Services.CreateScope())
+        {
+            var context = failure.ServiceProvider.GetRequiredService<GccsDbContext>();
+            context.SavingChanges += (_, _) => throw new InvalidOperationException("Synthetic audit failure");
+            var service = failure.ServiceProvider.GetRequiredService<IEvidenceRenewalNotifications>();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.InboxAsync(tenant, reviewer, id, default));
+        }
+        Assert.Null((await notices.SingleAsync()).ReadAt);
+        Assert.False(await events.AnyAsync());
+
+        async Task<DateTimeOffset?> Mark() => (await Send(client, reviewer, path, new {}, 200))
+            .Deserialize<NotificationCenterItemDto>(JsonSerializerOptions.Web)!.ReadAt;
+
+        // Hold the target row until both HTTP requests are waiting to write.
+        await using var gate = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlAsync($"SELECT id FROM gccs.evidence_notices WHERE id={id} FOR UPDATE");
+        var race = Task.WhenAll(Mark(), Mark());
+        var waiting = 0;
+        for (var attempt = 0; attempt < 200 && waiting < 2; attempt++)
+        {
+            await Task.Delay(25);
+            await db.Database.ExecuteSqlRawAsync("SELECT pg_stat_clear_snapshot()");
+            waiting = await db.Database.SqlQueryRaw<int>("""
+                SELECT count(*)::int AS "Value" FROM pg_stat_activity
+                WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%evidence_notices%'
+                """).SingleAsync();
+        }
+        await gate.CommitAsync();
+        var results = await race;
+        Assert.True(waiting >= 2);
+        var readAt = (await notices.SingleAsync()).ReadAt;
+        Assert.NotNull(readAt);
+        Assert.Equal(readAt, await Mark());
+        var audit = await events.SingleAsync();
+        Assert.Equal(reviewer, audit.ActorUserId);
+        Assert.Equal("Evidence notification PortalWithdrawn · Read", audit.Summary);
+        Assert.All(results, result => Assert.Equal(readAt, result));
+    }
+
+    [PolicyDatabaseFact]
+    [Trait("Category", "PostgresIntegration")]
+    public async Task Renewal_notifications_are_scoped_durable_and_rechecked()
+    {
+        var clock = new Clock();
+        var mail = new SyntheticSender();
+        await using var factory = NotificationFactory(clock, mail);
         using var client = factory.CreateClient();
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();

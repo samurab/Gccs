@@ -822,6 +822,7 @@ const {
 }));
 
 vi.mock("@/lib/api", () => ({
+  getApiHeaders: async () => ({}),
   getAiOutputs: vi.fn().mockResolvedValue([]),
   getAiOutputReviewHistory: vi.fn().mockResolvedValue([]),
   reviewAiOutput: vi.fn(),
@@ -1831,6 +1832,40 @@ describe("App", () => {
     getNotificationsMock.mockResolvedValue([]);
     window.dispatchEvent(new Event("fedril:renewal-changed"));
     await waitFor(() => expect(screen.queryByRole("link", { name: "Review in Settings" })).toBeNull());
+  });
+
+  it("rechecks an open Settings panel from both evidence notification links", async () => {
+    getComplianceOverviewMock.mockResolvedValueOnce(overview);
+    getCurrentUserAccessMock.mockResolvedValueOnce(allWorkflowAccess);
+    getTenantInvitationsMock.mockResolvedValueOnce([]);
+    getTenantMembersMock.mockResolvedValueOnce([]);
+    const alert = { ...notification, category: "evidence_renewal", placeholder: "Portal decision",
+      linkUrl: "/app#/settings", sourceType: "Evidence administration", readAt: notification.attemptedAt };
+    getNotificationsMock.mockResolvedValue([alert]);
+    const policy = { status: "Active", mode: "ApprovedPortal", binding: "A".repeat(64),
+      expiresAt: new Date(Date.now() + 3600000).toISOString(), reconfirmationCount: 0,
+      canRequest: true, canApprove: false, canSuspend: true, pending: null, history: [] };
+    const api = vi.fn();
+    for (const revision of [1, 2, 3]) api.mockResolvedValueOnce(Response.json({ ...policy, revision }));
+    const previousUrl = window.location.href;
+    window.history.replaceState(null, "", "/app");
+    vi.stubGlobal("fetch", api);
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByRole("link", { name: "Settings" }));
+      await user.click(await screen.findByText("Check authorization"));
+      await screen.findByText("Active · Revision 1");
+      await user.click(screen.getByLabelText(/^notifications$/i, { selector: "summary" }));
+      await user.click(await screen.findByRole("link", { name: "Open" }));
+      await screen.findByText("Active · Revision 2");
+      await user.click(screen.getByRole("link", { name: alert.placeholder }));
+      await screen.findByText("Active · Revision 3");
+      expect(api).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals();
+      window.history.replaceState(null, "", previousUrl);
+    }
   });
 
   it("TC-16.3 renders assignment notifications and marks them read", async () => {

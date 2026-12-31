@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { EvidenceAdministration } from "./EvidenceAdministration";
 import { parsePolicy } from "./lib/customerHeldEvidence";
@@ -170,4 +170,92 @@ it("rejects malformed and conflicting portal permissions", () => {
     { ...proposal, canApprove: "true" }])
     expect(() => parsePolicy({ ...setup, portal: { ...portal, pending: row, canRequest: false } })).toThrow();
   expect(() => parsePolicy({ ...active, portal })).toThrow();
+});
+
+const waitingPortal = { ...setup, portal: { ...portal, canRequest: false, pending: {
+  ...proposal, canApprove: false, canReject: false, canWithdraw: true
+} } };
+
+it("rechecks an approval on focus and invalidates a stale withdrawal prompt", async () => {
+  open(Response.json(waitingPortal));
+  fireEvent.click(await screen.findByText("Withdraw portal request"));
+  api.mockResolvedValueOnce(Response.json({ ...active, revision: 2, mode: "ApprovedPortal",
+    portal: { ...portal, currentUrl: url } }));
+  fireEvent.focus(window);
+  expect(await screen.findByText("Active · Revision 2")).toBeVisible();
+  expect(screen.queryByText("Confirm · Withdraw portal request")).toBeNull();
+  expect(screen.getByText(url)).toBeVisible();
+  expect(api.mock.calls.map(call => call[1]?.method)).toEqual(["GET", "GET"]);
+});
+
+it("refreshes a same-revision rejection from an open notification without navigation", async () => {
+  open(Response.json(waitingPortal));
+  await screen.findByText("Withdraw portal request");
+  api.mockResolvedValueOnce(Response.json({ ...setup, history: [
+    { action: "PortalRejected", actorName: "Another owner", occurredAt: active.expiresAt, expiresAt: null }
+  ] }));
+  fireEvent(window, new Event("fedril:evidence-notification-opened"));
+  expect(await screen.findByLabelText("Portal URL")).toHaveValue("");
+  expect(screen.queryByText("Withdraw portal request")).toBeNull();
+  expect(screen.getByText("Another owner")).toBeInTheDocument();
+});
+
+it("keeps an unchanged draft and confirmation, then fails closed on lost access", async () => {
+  open(Response.json(setup));
+  fireEvent.change(await screen.findByLabelText("Portal URL"), { target: { value: url } });
+  fireEvent.click(screen.getByText("Validate URL"));
+  fireEvent.click(screen.getByText("Request portal approval"));
+  api.mockResolvedValueOnce(Response.json(setup));
+  await act(async () => { fireEvent(document, new Event("visibilitychange")); });
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("Confirm · Request portal approval")).toBeEnabled();
+  api.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  fireEvent.focus(window);
+  await screen.findByText(/unavailable for this account/);
+  expect(screen.queryByText("Confirm · Request portal approval")).toBeNull();
+  expect(screen.queryByText(url)).toBeNull();
+});
+
+it("ignores late background responses after a manual recheck and on unmount", async () => {
+  open(Response.json(requested));
+  await screen.findByText("Withdraw request");
+  let finish!: (value: Response) => void;
+  api.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  fireEvent.focus(window);
+  await waitFor(() => expect(api).toHaveBeenCalledTimes(2));
+  api.mockResolvedValueOnce(Response.json(active));
+  fireEvent.click(screen.getByText("Refresh authorization"));
+  await screen.findByText("Request 30-day renewal");
+  expect(api.mock.calls[1][1]?.signal?.aborted).toBe(true);
+  await act(async () => finish(Response.json(requested)));
+  expect(screen.queryByText("Withdraw request")).toBeNull();
+  api.mockImplementationOnce(() => new Promise(() => {}));
+  fireEvent.focus(window);
+  await waitFor(() => expect(api).toHaveBeenCalledTimes(4));
+  cleanup();
+  expect(api.mock.calls[3][1]?.signal?.aborted).toBe(true);
+});
+
+it("polls only a checked, visible panel and updates a withdrawn renewal", async () => {
+  vi.stubGlobal("fetch", api.mockResolvedValueOnce(Response.json(requested)));
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  vi.useFakeTimers();
+  try {
+    render(<EvidenceAdministration />);
+    fireEvent.focus(window);
+    expect(api).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByText("Check authorization")); });
+    expect(screen.getByText("Withdraw request")).toBeEnabled();
+    hidden.mockReturnValue(true);
+    fireEvent.focus(window);
+    await act(async () => vi.advanceTimersByTimeAsync(30000));
+    expect(api).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(false);
+    api.mockResolvedValueOnce(Response.json(active));
+    await act(async () => vi.advanceTimersByTimeAsync(30000));
+    expect(screen.getByText("Request 30-day renewal")).toBeEnabled();
+  } finally {
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
 });

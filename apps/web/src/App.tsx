@@ -1,4 +1,4 @@
-import { EvidenceAdministration } from "./EvidenceAdministration";
+import { EvidenceAdministration, evidenceNotificationOpened } from "./EvidenceAdministration";
 import { runReportRequest } from "./lib/reportRetry";
 import { CustomerHeldEvidence } from "./CustomerHeldEvidence";
 import {
@@ -3184,6 +3184,11 @@ function NotificationCenter({
   onOpen: () => Promise<void>;
 }) {
   const detailsRef = useRef<HTMLDetailsElement>(null);
+  function openNotification(notification: NotificationCenterItem) {
+    if (["portal_approval", "evidence_approval", "evidence_renewal"].includes(notification.category)) {
+      window.dispatchEvent(new Event(evidenceNotificationOpened));
+    }
+  }
   const unreadCount = notifications.filter((notification) => !notification.readAt).length;
   const visibleNotifications = notifications.slice(0, 6);
 
@@ -3235,6 +3240,7 @@ function NotificationCenter({
               <div>
                 <a
                   className="notification-center__task-link"
+                  onClick={() => openNotification(notification)}
                   href={getNotificationOpenUrl(notification.linkUrl)}
                 >
                   <strong>{notification.placeholder}</strong>
@@ -3245,7 +3251,7 @@ function NotificationCenter({
                 </small>
               </div>
               <div className="notification-center__actions">
-                <a href={getNotificationOpenUrl(notification.linkUrl)}>
+                <a href={getNotificationOpenUrl(notification.linkUrl)} onClick={() => openNotification(notification)}>
                   Open
                 </a>
                 {!notification.readAt ? (

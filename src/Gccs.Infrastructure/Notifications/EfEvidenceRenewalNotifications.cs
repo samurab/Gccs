@@ -139,9 +139,10 @@ public sealed class EfEvidenceRenewalNotifications(GccsDbContext db, TimeProvide
 
     public async Task<IReadOnlyList<NotificationCenterItemDto>> InboxAsync(Guid tenantId, Guid userId, Guid? markRead, CancellationToken ct)
     {
-        var rows = await db.Set<EvidenceNotice>().Where(n => n.TenantId == tenantId && n.ClosedAt == null &&
+        var inbox = db.Set<EvidenceNotice>().AsNoTracking().Where(n => n.TenantId == tenantId && n.ClosedAt == null &&
             (markRead == null || n.Id == markRead) && db.TenantMemberships.Any(m => m.TenantId == tenantId &&
-                m.UserId == userId && m.Id == n.MembershipId)).ToArrayAsync(ct);
+                m.UserId == userId && m.Id == n.MembershipId));
+        var rows = await inbox.ToArrayAsync(ct);
         if (rows.Length == 0) return [];
         var snapshot = await LoadAsync(tenantId, ct);
         if (snapshot == null || snapshot.Members.SingleOrDefault(m => m.User == userId) is not { } member) return [];
@@ -150,9 +151,22 @@ public sealed class EfEvidenceRenewalNotifications(GccsDbContext db, TimeProvide
         {
             if (markRead != null && item.ReadAt == null)
             {
-                item.ReadAt = snapshot.Now;
-                Audit(item, "Read", userId);
-                await db.SaveChangesAsync(ct);
+                // Only the transaction that changes unread to read may append the audit.
+                // Concurrent retries return the winner's persisted timestamp.
+                item.ReadAt = await transaction.ExecuteAsync(async token =>
+                {
+                    var target = inbox.Where(n => n.Id == item.Id && n.MembershipId == member.Membership &&
+                        n.PolicySequence == snapshot.Source.Sequence);
+                    var changed = await target.Where(n => n.ReadAt == null)
+                        .ExecuteUpdateAsync(update => update.SetProperty(n => n.ReadAt, snapshot.Now), token);
+                    if (changed == 1)
+                    {
+                        Audit(item, "Read", userId);
+                        await db.SaveChangesAsync(token);
+                    }
+                    return await target.Select(n => n.ReadAt).SingleOrDefaultAsync(token);
+                }, ct);
+                if (item.ReadAt == null) continue;
             }
             var alert = Alert(item);
             result.Add(new(item.Id, tenantId, userId, item.Id, "Evidence administration", RenewalAlert.Settings,
