@@ -30,6 +30,12 @@ test("main staging web publishing has a single owner; preview workflow is PR-onl
   assert.match(previews, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
 });
 
+test("staging supplies one commit suffix without the SDK appending it again", () => {
+  const publish = staging.slice(staging.indexOf("dotnet publish apps/api/"), staging.indexOf("npm run build:web"));
+  assert.ok(publish.includes("-p:IncludeSourceRevisionInInformationalVersion=false"));
+  assert.ok(publish.includes('-p:InformationalVersion="$RELEASE_VERSION+$COMMIT_SHA"'));
+});
+
 test("staging serializes candidates and main pushes in one deployment group", () => {
   const concurrency = topSection(staging, "concurrency");
   assert.match(concurrency, /^  group: staging-deployment$/m);

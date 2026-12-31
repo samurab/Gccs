@@ -143,6 +143,7 @@ jobs:
             --configuration Release \
             --output "$RUNNER_TEMP/gccs-api-staging" \
             -p:Version="$RELEASE_VERSION" \
+            -p:IncludeSourceRevisionInInformationalVersion=false \
             -p:InformationalVersion="$RELEASE_VERSION+$COMMIT_SHA"
           npm run build:web
           if grep -R "http://localhost:5062" apps/web/dist; then exit 1; fi
