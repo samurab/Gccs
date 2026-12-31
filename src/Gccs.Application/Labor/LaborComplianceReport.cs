@@ -33,7 +33,7 @@ public sealed class LaborComplianceReportService(
         LaborComplianceReportRequest request,
         Guid actorUserId,
         bool includeSensitiveEmployeeData,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default, string? idempotencyKey = null) =>
         transaction.ExecuteAsync(async transactionCancellationToken =>
         {
             ValidateRequest(request);
@@ -44,9 +44,10 @@ public sealed class LaborComplianceReportService(
                 new TenantDataHandlingModePolicyRequest(TenantDataHandlingWorkflow.Report, ContainsRealCui: false),
                 actorUserId, transactionCancellationToken);
 
+            var identity = ReportRequestIdentity.From(idempotencyKey, new { request, actorUserId, includeSensitiveEmployeeData });
             var report = await repository.GenerateAsync(
-                request, actorUserId, includeSensitiveEmployeeData, classification, transactionCancellationToken);
-            if (report is null) return null;
+                request, actorUserId, includeSensitiveEmployeeData, classification, transactionCancellationToken, identity);
+            if (report is null || report.IsReplay) return report;
 
             await auditEventWriter.WriteAsync(
                 report.TenantId, actorUserId, AuditAction.Created, "Report", report.Id.ToString(),
@@ -93,7 +94,8 @@ public interface ILaborComplianceReportRepository
 {
     Task<LaborDashboardDto?> GetDashboardAsync(LaborDashboardQuery query, bool includeSensitiveEmployeeData, CancellationToken cancellationToken = default);
     Task<LaborComplianceReportDto?> GenerateAsync(LaborComplianceReportRequest request, Guid actorUserId,
-        bool includeSensitiveEmployeeData, ContentClassificationRequest classification, CancellationToken cancellationToken = default);
+        bool includeSensitiveEmployeeData, ContentClassificationRequest classification, CancellationToken cancellationToken = default,
+        ReportRequestIdentity? identity = null);
 }
 
 public enum LaborDashboardStatus { Active, Inactive, Draft, PendingReview, Reviewed, Rejected, Gap, Overdue }
@@ -113,8 +115,11 @@ public sealed record LaborDashboardDto(Guid TenantId, LaborDashboardQuery Filter
 
 public sealed record LaborComplianceReportDto(Guid Id, Guid TenantId, ReportType Type, ReportStatus Status,
     string Title, DateTimeOffset GeneratedAt, Guid GeneratedByUserId, LaborComplianceSnapshotDto Snapshot,
-    ContentClassificationDto Classification)
+    ContentClassificationDto Classification) : IReplayableReport
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsReplay { get; init; }
+
     public string Disclaimer => ReportArtifactLanguage.For(Type);
 }
 

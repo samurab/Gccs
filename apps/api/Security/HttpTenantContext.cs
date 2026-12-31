@@ -6,6 +6,11 @@ public sealed class HttpTenantContext(IHttpContextAccessor httpContextAccessor) 
 {
     private BackgroundTenantIdentity? _backgroundIdentity;
 
+    public bool IsBackgroundOperation => _backgroundIdentity is not null;
+    public bool CanViewSensitiveEmployeeData => !IsBackgroundOperation &&
+        httpContextAccessor.HttpContext?.User.HasClaim(ApiSecurityExtensions.PermissionClaimType,
+            Gccs.Domain.Identity.Permission.ViewSensitiveEmployeeData.ToString()) == true;
+
     public Guid TenantId
     {
         get

@@ -260,7 +260,10 @@ paths:
       description: >
         Returns tenant-scoped assignment and reminder notifications for the
         authenticated user, including source links that remain protected by the
-        linked record's authorization policy.
+        linked record's authorization policy. Optional evidence_approval and
+        evidence_renewal items are scoped to eligible current administrators.
+        Their sourceTaskId is the notification ID. Their link opens FeDril Settings
+        and carries no authorization, tenant ID or evidence reference.
       responses:
         "200":
           description: Current user's notification center items.
@@ -1962,6 +1965,166 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /api/external-references/administration:
+    get:
+      tags: [Evidence]
+      operationId: getEvidenceAdministration
+      summary: Inspect tenant authorization and the last 20 administration events
+      description: Requires enabled administration, active Owner or Admin membership, ManageUsers, the reference read permissions and current acknowledgements. No query parameters. The server derives the tenant and actor. An approval requires a different user and the exact pending request. Suspended policies require operator intervention.
+      responses:
+        "200":
+          description: Sanitized status and permitted actions. Cache-Control is no-store.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvidenceAdministration"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/administration/request:
+    post:
+      tags: [Evidence]
+      operationId: evidencePolicyRequested
+      summary: Request a 30-day extension within 168 hours of expiry or after expiry
+      description: Requires enabled administration, active Owner or Admin membership, ManageUsers, the reference read permissions and current acknowledgements. No query parameters. The server derives the tenant and actor. An approval requires a different user and the exact pending request. Suspended policies require operator intervention.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [binding]
+              properties:
+                binding:
+                  $ref: "#/components/schemas/ExternalReferenceBinding"
+      responses:
+        "204":
+          description: The administration event and audit entry committed together. Refresh before another action.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/administration/approve:
+    post:
+      tags: [Evidence]
+      operationId: evidencePolicyApproved
+      summary: Independently approve within 24 hours of request and no earlier than 168 hours before expiry
+      description: Requires enabled administration, active Owner or Admin membership, ManageUsers, the reference read permissions and current acknowledgements. No query parameters. The server derives the tenant and actor. An approval requires a different user and the exact pending request. Suspended policies require operator intervention.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [binding, requestId]
+              properties:
+                binding:
+                  $ref: "#/components/schemas/ExternalReferenceBinding"
+                requestId: { type: string, format: uuid }
+      responses:
+        "204":
+          description: The administration event and audit entry committed together. Refresh before another action.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/administration/withdraw:
+    post:
+      tags: [Evidence]
+      operationId: evidencePolicyWithdrawn
+      summary: Withdraw your own pending renewal within 24 hours
+      description: Requires enabled administration, active Owner or Admin membership, ManageUsers, the reference read permissions and current acknowledgements. No query parameters. The server derives the tenant and actor. Only the original requester with the same active membership can withdraw the exact pending request, including an early request from before the window restriction. Suspended policies require operator intervention.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [binding, requestId]
+              properties:
+                binding:
+                  $ref: "#/components/schemas/ExternalReferenceBinding"
+                requestId: { type: string, format: uuid }
+      responses:
+        "204":
+          description: The administration event and audit entry committed together. Refresh before another action.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/administration/suspend:
+    post:
+      tags: [Evidence]
+      operationId: evidencePolicySuspended
+      summary: Immediately suspend this tenant integration
+      description: Requires enabled administration, active Owner or Admin membership, ManageUsers, the reference read permissions and current acknowledgements. No query parameters. The server derives the tenant and actor. An approval requires a different user and the exact pending request. Suspended policies require operator intervention.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [binding]
+              properties:
+                binding:
+                  $ref: "#/components/schemas/ExternalReferenceBinding"
+      responses:
+        "204":
+          description: The administration event and audit entry committed together. Refresh before another action.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
   /api/contract-obligations/{contractClauseId}/{obligationId}:
     parameters:
       - name: contractClauseId
@@ -1993,6 +2156,225 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /api/contract-obligations/{contractClauseId}/{obligationId}/external-references:
+    parameters:
+      - name: contractClauseId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: obligationId
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Evidence]
+      operationId: listExternalReferences
+      summary: List current reference summaries and permitted actions for this obligation
+      description: Requires ViewContracts, ViewObligations, ViewEvidence, active membership and a current approved parent on an active NoFciOrCui contract. All external reference operations recheck this scope. Disabled returns 404. All external reference responses are no-store. No query parameters or GET bodies.
+      responses:
+        "200":
+          description: List current reference summaries and permitted actions for this obligation. Cache-Control is no-store.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExternalReferenceList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+    post:
+      tags: [Evidence]
+      operationId: createExternalReference
+      summary: Assign a distinct custodian and reviewer
+      description: Requires ManageEvidence in addition to the view permissions. Use a new request ID for each new mapping and reuse it only for the same submission.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateExternalReference"
+      responses:
+        "204":
+          description: Command completed without disclosing the code or a destination.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/{internalId}/reveal-code:
+    parameters:
+      - $ref: "#/components/parameters/ExternalReferenceId"
+    post:
+      tags: [Evidence]
+      operationId: revealExternalReferenceCode
+      summary: Reveal the opaque lookup code
+      description: Only the assigned authorized actor for this stage may reveal. The disclosure is audited before returning the code.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExternalReferenceRevision"
+      responses:
+        "200":
+          description: Reveal the opaque lookup code. Cache-Control is no-store.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExternalReferenceCode"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/{internalId}/prepare-portal:
+    parameters:
+      - $ref: "#/components/parameters/ExternalReferenceId"
+    post:
+      tags: [Evidence]
+      operationId: prepareExternalReferencePortal
+      summary: Prepare a short-lived fixed page handoff
+      description: ApprovedPortal only. The authorized assigned actor receives the approved page without any lookup code. No redirect, connection or review occurs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExternalReferenceRevision"
+      responses:
+        "200":
+          description: Prepare a short-lived fixed page handoff. Cache-Control is no-store.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExternalReferenceHandoff"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/{internalId}/confirm-mapping:
+    parameters:
+      - $ref: "#/components/parameters/ExternalReferenceId"
+    post:
+      tags: [Evidence]
+      operationId: confirmExternalReferenceMapping
+      summary: Attest to the retained mapping
+      description: Only the assigned custodian with ManageEvidence can confirm the mapping against the current policy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExternalReferenceMapping"
+      responses:
+        "204":
+          description: Command completed without disclosing the code or a destination.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/{internalId}/review:
+    parameters:
+      - $ref: "#/components/parameters/ExternalReferenceId"
+    post:
+      tags: [Evidence]
+      operationId: reviewExternalReference
+      summary: Record the assigned reviewer’s structured outcome
+      description: Requires ApproveEvidence and a confirmed current mapping. Reviewed requires a future UTC calendar date. Omit the due date or use null for other outcomes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExternalReferenceReview"
+      responses:
+        "204":
+          description: Command completed without disclosing the code or a destination.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+
+  /api/external-references/{internalId}/retire:
+    parameters:
+      - $ref: "#/components/parameters/ExternalReferenceId"
+    post:
+      tags: [Evidence]
+      operationId: retireExternalReference
+      summary: Retire an external reference permanently
+      description: Requires ManageEvidence. A replacement requires a new code.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExternalReferenceRevision"
+      responses:
+        "204":
+          description: Command completed without disclosing the code or a destination.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
 
   /api/contract-obligations/{contractClauseId}/{obligationId}/status:
     parameters:
@@ -3299,6 +3681,8 @@ paths:
         contracts, CMMC controls, or subcontractors. Approved evidence is
         included by default; draft and rejected evidence require an explicit
         request and evidence approval permission.
+      parameters:
+        - $ref: "#/components/parameters/ReportOperationKey"
       requestBody:
         required: true
         content:
@@ -3307,6 +3691,8 @@ paths:
               $ref: "#/components/schemas/EvidencePackageGenerateRequest"
       responses:
         "201":
+          headers:
+            Idempotency-Replayed: { $ref: "#/components/headers/ReportReplay" }
           description: Evidence package generated.
           content:
             application/json:
@@ -3314,10 +3700,12 @@ paths:
                 $ref: "#/components/schemas/EvidencePackageReport"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409": { $ref: "#/components/responses/Conflict" }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/reports/evidence-packages/{reportId}:
     parameters:
@@ -3474,6 +3862,8 @@ paths:
         - Reports
       summary: Generate a compliance status report
       operationId: generateComplianceStatusReport
+      parameters:
+        - $ref: "#/components/parameters/ReportOperationKey"
       requestBody:
         required: true
         content:
@@ -3482,11 +3872,15 @@ paths:
               $ref: "#/components/schemas/ClassifiedWorkflowRequest"
       responses:
         "201":
+          headers:
+            Idempotency-Replayed: { $ref: "#/components/headers/ReportReplay" }
           description: Compliance status report generated.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ComplianceStatusReport"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3505,6 +3899,7 @@ paths:
           schema:
             type: string
             format: uuid
+        - $ref: "#/components/parameters/ReportOperationKey"
       description: >
         Generates a tenant-scoped CMMC readiness report snapshot for the selected
         assessment. Evidence links are included only when the caller also has
@@ -3517,11 +3912,17 @@ paths:
               $ref: "#/components/schemas/ClassifiedWorkflowRequest"
       responses:
         "201":
-          description: CMMC readiness report generated.
+          description: CMMC readiness report generated or replayed after current access checks.
+          headers:
+            Idempotency-Replayed:
+              description: Present for keyed requests. True when returning a previously created snapshot.
+              schema: { type: string, enum: ["true", "false"] }
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/CmmcReadinessReport"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3542,8 +3943,8 @@ paths:
         - name: Idempotency-Key
           in: header
           required: true
-          description: Tenant-scoped operation key. Reusing it with the same request replays the original immutable report; different input returns a conflict.
-          schema: { type: string, minLength: 1, maxLength: 128 }
+          description: Single tenant-scoped operation key without commas. The same actor and inputs replay the original report after current policy checks. A different actor or input returns a conflict.
+          schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[^,]+$' }
       description: >
         Generates and persists a tenant-scoped leadership review snapshot. FeDril
         does not submit the score to SPRS. Generation requires report-management
@@ -3576,6 +3977,7 @@ paths:
       summary: Generate a subcontractor compliance report
       operationId: generateSubcontractorComplianceReport
       parameters:
+        - $ref: "#/components/parameters/ReportOperationKey"
         - name: contractId
           in: query
           required: false
@@ -3594,15 +3996,70 @@ paths:
               $ref: "#/components/schemas/ClassifiedWorkflowRequest"
       responses:
         "201":
+          headers:
+            Idempotency-Replayed: { $ref: "#/components/headers/ReportReplay" }
           description: Subcontractor compliance report generated.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/SubcontractorComplianceReport"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/reports/labor-compliance:
+    post:
+      tags: [Reports]
+      summary: Generate a labor compliance workflow report
+      operationId: generateLaborComplianceReport
+      description: The retry key also binds the current sensitive employee data visibility.
+      parameters:
+        - $ref: "#/components/parameters/ReportOperationKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [classification]
+              properties:
+                classification: { $ref: "#/components/schemas/ContentClassificationRequest" }
+                aiOutputId: { type: [string, "null"], format: uuid }
+                contractId: { type: [string, "null"], format: uuid }
+                reviewerNotes: { type: [string, "null"], maxLength: 2000 }
+                filters:
+                  type: [object, "null"]
+                  properties:
+                    contractId: { type: [string, "null"], format: uuid }
+                    employeeId: { type: [string, "null"], format: uuid }
+                    laborCategoryId: { type: [string, "null"], format: uuid }
+                    location: { type: [string, "null"], maxLength: 240 }
+                    status: { type: [string, "null"] }
+                    dueFrom: { type: [string, "null"], format: date }
+                    dueTo: { type: [string, "null"], format: date }
+                    missingEvidenceOnly: { type: boolean }
+                    asOfDate: { type: [string, "null"], format: date }
+      responses:
+        "201":
+          headers:
+            Idempotency-Replayed: { $ref: "#/components/headers/ReportReplay" }
+          description: Labor compliance report generated or replayed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  snapshot: { type: object }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/reports/{reportId}:
     parameters:
@@ -3610,7 +4067,8 @@ paths:
     get:
       tags:
         - Reports
-      summary: Get report metadata
+      summary: Get report metadata and saved snapshot
+      description: Sensitive labor snapshots also require current ViewSensitiveEmployeeData permission. Missing access returns 404.
       operationId: getReport
       responses:
         "200":
@@ -4412,7 +4870,29 @@ components:
       bearerFormat: JWT
       description: Tenant-scoped user access token. MVP implementation may use local development auth before SSO/MFA is enabled.
 
+  headers:
+    ReportReplay:
+      description: Present for keyed requests. True when the original report is returned.
+      schema: { type: string, enum: ["true", "false"] }
   parameters:
+    ReportOperationKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >
+        Send an opaque key per intended snapshot. Retry the same request as the same user
+        with that key to recover the result after response loss. Scope is tenant and report type.
+        A changed actor or changed inputs conflict. Current authorization and data policy apply.
+        Omitting the key returns HTTP 400 (idempotency_key_required) by default.
+        An explicit Reports:RequireIdempotencyKey=false rollback temporarily allows
+        unkeyed submissions, each creating an independent snapshot.
+      schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[\x21-\x2B\x2D-\x7E]+$' }
+    ExternalReferenceId:
+      name: internalId
+      in: path
+      required: true
+      description: Internal reference record identifier. Never supply the lookup code.
+      schema: { type: string, format: uuid }
     Page:
       name: page
       in: query
@@ -4557,6 +5037,206 @@ components:
             $ref: "#/components/schemas/ProblemDetails"
 
   schemas:
+    ExternalReferenceBinding:
+      type: string
+      pattern: '^[0-9A-F]{64}$'
+      description: Opaque binding returned for this parent. Refresh on conflict.
+
+    EvidenceRequirementCode:
+      type: string
+      enum: [Inspection, Training, CorrectiveAction, Assessment, ManagementApproval]
+
+    EvidenceRequirementCodes:
+      type: array
+      uniqueItems: true
+      maxItems: 5
+      items:
+        $ref: "#/components/schemas/EvidenceRequirementCode"
+
+    ExternalReferenceMapping:
+      type: object
+      additionalProperties: false
+      required: [revision, policyBinding]
+      properties:
+        revision: { type: integer, minimum: 1 }
+        policyBinding:
+          $ref: "#/components/schemas/ExternalReferenceBinding"
+        requirementCodes:
+          description: Required only for first classification of a legacy reference under a configured policy.
+          $ref: "#/components/schemas/EvidenceRequirementCodes"
+          minItems: 1
+
+    CreateExternalReference:
+      type: object
+      additionalProperties: false
+      required: [policyBinding, requestId, custodianMembershipId, reviewerMembershipId]
+      properties:
+        policyBinding:
+          $ref: "#/components/schemas/ExternalReferenceBinding"
+        requirementCodes:
+          description: Select one or more configured codes when the policy defines requirements. Otherwise omit.
+          $ref: "#/components/schemas/EvidenceRequirementCodes"
+          minItems: 1
+        requestId: { type: string, format: uuid }
+        custodianMembershipId: { type: string, format: uuid }
+        reviewerMembershipId: { type: string, format: uuid }
+
+    EvidenceAdministration:
+      type: object
+      additionalProperties: false
+      required: [status, mode, revision, binding, expiresAt, reconfirmationCount, pending, canRequest, canApprove, canSuspend, history]
+      properties:
+        status: { enum: [Active, Expired, Suspended] }
+        mode: { enum: [ManualLookup, ApprovedPortal, null] }
+        revision: { type: integer, minimum: 1 }
+        binding: { type: [string, "null"], pattern: '^[A-F0-9]{64}$' }
+        expiresAt: { type: [string, "null"], format: date-time }
+        reconfirmationCount: { type: integer, minimum: 0 }
+        canRequest: { type: boolean }
+        canApprove: { type: boolean }
+        canSuspend: { type: boolean }
+        pending:
+          type: [object, "null"]
+          additionalProperties: false
+          required: [id, proposedExpiry, decisionDeadline, requestedByMe, requesterName, canWithdraw]
+          properties:
+            id: { type: string, format: uuid }
+            proposedExpiry: { type: string, format: date-time }
+            decisionDeadline: { type: string, format: date-time }
+            requestedByMe: { type: boolean }
+            requesterName: { type: string }
+            canWithdraw: { type: boolean }
+        history:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [action, occurredAt, expiresAt, actorName]
+            properties:
+              action: { enum: [Requested, Approved, Suspended, Withdrawn] }
+              actorName: { type: string }
+              occurredAt: { type: string, format: date-time }
+              expiresAt: { type: [string, "null"], format: date-time }
+
+    ExternalReferenceRevision:
+      type: object
+      additionalProperties: false
+      required: [revision, policyBinding]
+      properties:
+        revision: { type: integer, minimum: 1 }
+        policyBinding:
+          $ref: "#/components/schemas/ExternalReferenceBinding"
+
+    ExternalReferenceReview:
+      type: object
+      additionalProperties: false
+      required: [revision, policyBinding, outcome]
+      properties:
+        revision: { type: integer, minimum: 1 }
+        policyBinding:
+          $ref: "#/components/schemas/ExternalReferenceBinding"
+        acceptedRequirementCodes:
+          description: Required for Reviewed on classified references. Select only assigned requirements explicitly accepted. Otherwise omit.
+          $ref: "#/components/schemas/EvidenceRequirementCodes"
+          minItems: 1
+        outcome: { type: string, enum: [Reviewed, NeedsAttention, UnableToReview] }
+        reviewDueAt: { type: [string, "null"], format: date }
+      if:
+        properties:
+          outcome: { const: Reviewed }
+      then:
+        required: [reviewDueAt]
+        properties:
+          reviewDueAt: { type: string }
+      else:
+        properties:
+          reviewDueAt: { type: "null" }
+
+    ExternalReferenceCode:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code: { type: string, format: uuid }
+
+    ExternalReferenceHandoff:
+      type: object
+      additionalProperties: false
+      required: [url, expiresAt]
+      properties:
+        url: { type: string, format: uri }
+        expiresAt: { type: string, format: date-time }
+
+    ExternalReferenceCandidate:
+      type: object
+      additionalProperties: false
+      required: [membershipId, displayName]
+      properties:
+        membershipId: { type: string, format: uuid }
+        displayName: { type: string }
+
+    ExternalReferenceSummary:
+      type: object
+      additionalProperties: false
+      required: [id, revision, state, custodianMembershipId, reviewerMembershipId, reviewDueAt,
+        canReveal, canPreparePortal, canConfirmMapping, canReview, canRetire, requirementCodes, acceptedRequirementCodes]
+      properties:
+        requirementCodes:
+          $ref: "#/components/schemas/EvidenceRequirementCodes"
+        acceptedRequirementCodes:
+          $ref: "#/components/schemas/EvidenceRequirementCodes"
+        id: { type: string, format: uuid }
+        revision: { type: integer, minimum: 1 }
+        state:
+          type: string
+          enum: [PendingMapping, MappingConfirmed, Reviewed, Overdue, NeedsAttention, UnableToReview, Retired, ReconfirmationRequired, ReissueRequired]
+        custodianMembershipId: { type: string, format: uuid }
+        reviewerMembershipId: { type: string, format: uuid }
+        reviewDueAt: { type: [string, "null"], format: date }
+        canReveal: { type: boolean }
+        canPreparePortal: { type: boolean }
+        canConfirmMapping: { type: boolean }
+        canReview: { type: boolean }
+        canRetire: { type: boolean }
+
+    ExternalReferenceList:
+      type: object
+      additionalProperties: false
+      required: [mode, policyBinding, policyExpiresAt, canCreate, custodians, reviewers, items, coverage]
+      properties:
+        coverage:
+          type: array
+          maxItems: 5
+          description: One row per applicable requirement. Empty means coverage is unavailable.
+          items:
+            type: object
+            additionalProperties: false
+            required: [requirementCode, minimumReviews, currentReviews, covered]
+            properties:
+              requirementCode:
+                $ref: "#/components/schemas/EvidenceRequirementCode"
+              minimumReviews: { type: integer, minimum: 1, maximum: 10 }
+              currentReviews: { type: integer, minimum: 0 }
+              covered: { type: boolean }
+        mode: { type: string, enum: [ManualLookup, ApprovedPortal] }
+        policyBinding:
+          $ref: "#/components/schemas/ExternalReferenceBinding"
+        policyExpiresAt: { type: string, format: date-time }
+        canCreate: { type: boolean }
+        custodians:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExternalReferenceCandidate"
+        reviewers:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExternalReferenceCandidate"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExternalReferenceSummary"
+
     ClassifiedWorkflowRequest:
       type: object
       additionalProperties: false

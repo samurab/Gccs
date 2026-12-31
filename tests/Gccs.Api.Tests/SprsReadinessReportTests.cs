@@ -163,6 +163,19 @@ public sealed class SprsReadinessReportTests : IClassFixture<WebApplicationFacto
     }
 
     [Fact]
+    public async Task Sprs_rejects_other_actor_replaying_an_existing_operation()
+    {
+        var ids = StoryIds.Create();
+        await using var factory = CreateFactory("sprs-actor", db => Seed(db, ids.TenantId, ids.AssessmentId));
+        using var client = factory.CreateClient();
+        await GenerateAsync(client, ids.TenantId, ids.ActorUserId, ids.AssessmentId, "same-key");
+        using var request = Request(HttpMethod.Post, $"/api/reports/sprs-readiness?assessmentId={ids.AssessmentId}",
+            ids.TenantId, Guid.NewGuid(), [Permission.ManageReports], CreateBody(), "same-key");
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Same_idempotency_key_and_request_replays_the_original_immutable_report()
     {
         var ids = StoryIds.Create();
@@ -246,12 +259,20 @@ public sealed class SprsReadinessReportTests : IClassFixture<WebApplicationFacto
         Assert.Equal(ids.OtherTenantId, otherTenant.TenantId);
     }
 
-    [Fact]
-    public async Task Missing_idempotency_key_is_rejected_without_business_writes()
+    [Theory]
+    [InlineData(false, "missing")]
+    [InlineData(true, "missing")]
+    [InlineData(false, "multiple")]
+    [InlineData(true, "combined")]
+    public async Task Invalid_sprs_key_is_rejected_without_business_writes(bool rollback, string kind)
     {
         var ids = StoryIds.Create();
-        await using var storyFactory = CreateFactory("sprs-report-idempotency-required", db => Seed(db, ids.TenantId, ids.AssessmentId));
-        using var client = storyFactory.CreateClient();
+        await using var storyFactory = CreateFactory($"sprs-report-idempotency-required-{rollback}-{kind}", db => Seed(db, ids.TenantId, ids.AssessmentId));
+        await using var configured = storyFactory.WithWebHostBuilder(builder =>
+        {
+            if (rollback) builder.UseSetting("Reports:RequireIdempotencyKey", "false");
+        });
+        using var client = configured.CreateClient();
         using var request = Request(
             HttpMethod.Post,
             $"/api/reports/sprs-readiness?assessmentId={ids.AssessmentId}",
@@ -260,11 +281,13 @@ public sealed class SprsReadinessReportTests : IClassFixture<WebApplicationFacto
             [Permission.ManageReports],
             CreateBody());
         request.Headers.Remove("Idempotency-Key");
+        if (kind == "multiple") request.Headers.Add("Idempotency-Key", new[] { "first", "second" });
+        if (kind == "combined") request.Headers.Add("Idempotency-Key", "first,second");
 
         using var response = await client.SendAsync(request);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        await using var scope = storyFactory.Services.CreateAsyncScope();
+        await using var scope = configured.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
         Assert.False(await db.Reports.AnyAsync());
         Assert.False(await db.SprsScoreCalculations.AnyAsync());

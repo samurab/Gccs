@@ -10,6 +10,8 @@ using Gccs.Domain.Common;
 using Gccs.Domain.Compliance;
 using Gccs.Domain.Evidence;
 using Gccs.Domain.Reports;
+using Gccs.Domain.Identity;
+using Gccs.Domain.Tenancy;
 using Gccs.Domain.Vendors;
 using Gccs.Infrastructure.Persistence;
 using Gccs.Infrastructure.Common;
@@ -60,6 +62,31 @@ public sealed class EfReportRepository(
                     report.CurrentClassification != null ? report.CurrentClassification.ClassificationIsApprovedDemoContent : report.ClassificationIsApprovedDemoContent) })
             .ToArrayAsync(cancellationToken);
 
+    private async Task<bool> CanReadSnapshotAsync(ReportType type, string json, CancellationToken ct)
+    {
+        if (type != ReportType.LaborCompliance || tenantContext.CanViewSensitiveEmployeeData) return true;
+        // Older or malformed snapshots cannot be assumed to exclude employee details.
+        try
+        {
+            using var snapshot = JsonDocument.Parse(json);
+            if (snapshot.RootElement.ValueKind == JsonValueKind.Object &&
+                snapshot.RootElement.TryGetProperty("includesSensitiveEmployeeData", out var included) &&
+                included.ValueKind == JsonValueKind.False) return true;
+        }
+        catch (JsonException) { return false; }
+        if (!tenantContext.IsBackgroundOperation) return false;
+
+        // A PDF worker has no HTTP principal. Recheck the requesting member before rendering.
+        var role = await dbContext.TenantMemberships.AsNoTracking()
+            .Where(x => x.TenantId == tenantContext.TenantId && x.UserId == tenantContext.UserId &&
+                x.Status == MembershipStatus.Active && x.User != null && x.User.Status == UserStatus.Active &&
+                x.Tenant != null && (x.Tenant.Status == TenantStatus.Active || x.Tenant.Status == TenantStatus.Trialing))
+            .Select(x => x.RoleName).SingleOrDefaultAsync(ct);
+        if (!RoleCatalog.TryNormalizeRoleName(role, out var name)) return false;
+        var permissions = RoleCatalog.GetPermissions(name);
+        return permissions.Contains(Permission.ViewSensitiveEmployeeData) && permissions.Contains(Permission.ExportReports);
+    }
+
     public async Task<ReportArtifactDetailDto?> GetReportArtifactAsync(
         Guid reportId,
         CancellationToken cancellationToken = default)
@@ -97,7 +124,7 @@ public sealed class EfReportRepository(
                     candidate.CurrentClassification != null ? candidate.CurrentClassification.ClassificationIsApprovedDemoContent : candidate.ClassificationIsApprovedDemoContent)
             })
             .SingleOrDefaultAsync(cancellationToken);
-        if (report is null)
+        if (report is null || !await CanReadSnapshotAsync(report.Type, report.SnapshotJson, cancellationToken))
         {
             return null;
         }
@@ -144,7 +171,7 @@ public sealed class EfReportRepository(
                  candidate.Type == ReportType.SubcontractorCompliance ||
                  candidate.Type == ReportType.LaborCompliance),
             cancellationToken);
-        if (report is null)
+        if (report is null || !await CanReadSnapshotAsync(report.Type, report.SnapshotJson, cancellationToken))
         {
             return null;
         }
@@ -304,13 +331,23 @@ public sealed class EfReportRepository(
         EvidencePackageGenerateRequest request,
         Guid actorUserId,
         bool includeDraftOrRejectedEvidence,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null)
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        ReportRequestIdentity? identity = null)
     {
+        var contractIds = NormalizeGuids(request.ContractIds);
+        var subcontractorIds = NormalizeGuids(request.SubcontractorIds);
+        await VerifyScopeAsync(contractIds, subcontractorIds, cancellationToken);
+        var existing = await FindReplayAsync(ReportType.PrimeEvidencePackage, actorUserId, identity, cancellationToken, classification);
+        if (existing is not null)
+        {
+            var stored = JsonSerializer.Deserialize<EvidencePackageManifestDto>(existing.SnapshotJson, JsonOptions)
+                ?? throw new InvalidOperationException("The stored report snapshot is invalid.");
+            return ToDto(existing, stored) with { IsReplay = true };
+        }
+
         var generatedAt = DateTimeOffset.UtcNow;
         var obligationIds = NormalizeStrings(request.ObligationIds);
-        var contractIds = NormalizeGuids(request.ContractIds);
         var controlIds = NormalizeStrings(request.ControlIds);
-        var subcontractorIds = NormalizeGuids(request.SubcontractorIds);
         var allowedStatuses = includeDraftOrRejectedEvidence
             ? new[] { EvidenceStatus.Approved, EvidenceStatus.Draft, EvidenceStatus.Rejected }
             : [EvidenceStatus.Approved];
@@ -380,6 +417,8 @@ public sealed class EfReportRepository(
             Id = Guid.NewGuid(),
             TenantId = tenantContext.TenantId,
             Type = ReportType.PrimeEvidencePackage,
+            IdempotencyKey = identity?.Key,
+            RequestFingerprint = identity?.Fingerprint,
             Title = title,
             Status = ReportStatus.Complete,
             GeneratedAt = generatedAt,
@@ -448,8 +487,19 @@ public sealed class EfReportRepository(
     public async Task<SubcontractorComplianceReportDto> GenerateSubcontractorComplianceReportAsync(
         Guid? contractId,
         Guid actorUserId,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null)
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        ReportRequestIdentity? identity = null)
     {
+        if (contractId.HasValue)
+            await VerifyScopeAsync([contractId.Value], [], cancellationToken);
+        var existing = await FindReplayAsync(ReportType.SubcontractorCompliance, actorUserId, identity, cancellationToken);
+        if (existing is not null)
+        {
+            var stored = JsonSerializer.Deserialize<SubcontractorComplianceSnapshotDto>(existing.SnapshotJson, JsonOptions)
+                ?? throw new InvalidOperationException("The stored report snapshot is invalid.");
+            return ToDto(existing, stored) with { IsReplay = true };
+        }
+
         var generatedAt = DateTimeOffset.UtcNow;
         var today = DateOnly.FromDateTime(generatedAt.UtcDateTime);
         Guid[]? scopedSubcontractorIds = null;
@@ -556,6 +606,8 @@ public sealed class EfReportRepository(
             Id = Guid.NewGuid(),
             TenantId = tenantContext.TenantId,
             Type = ReportType.SubcontractorCompliance,
+            IdempotencyKey = identity?.Key,
+            RequestFingerprint = identity?.Fingerprint,
             Title = contractId.HasValue ? "Subcontractor compliance report - contract" : "Subcontractor compliance report",
             Status = ReportStatus.Complete,
             GeneratedAt = generatedAt,
@@ -578,8 +630,17 @@ public sealed class EfReportRepository(
 
     public async Task<ComplianceStatusReportDto> GenerateComplianceStatusReportAsync(
         Guid actorUserId,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null)
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        ReportRequestIdentity? identity = null)
     {
+        var existing = await FindReplayAsync(ReportType.ComplianceStatus, actorUserId, identity, cancellationToken);
+        if (existing is not null)
+        {
+            var stored = JsonSerializer.Deserialize<ComplianceStatusReportSnapshotDto>(existing.SnapshotJson, JsonOptions)
+                ?? throw new InvalidOperationException("The stored report snapshot is invalid.");
+            return ToDto(existing, stored) with { IsReplay = true };
+        }
+
         var generatedAt = DateTimeOffset.UtcNow;
         var today = DateOnly.FromDateTime(generatedAt.UtcDateTime);
 
@@ -682,6 +743,8 @@ public sealed class EfReportRepository(
             Id = Guid.NewGuid(),
             TenantId = tenantContext.TenantId,
             Type = ReportType.ComplianceStatus,
+            IdempotencyKey = identity?.Key,
+            RequestFingerprint = identity?.Fingerprint,
             Title = "Compliance status report",
             Status = ReportStatus.Complete,
             GeneratedAt = generatedAt,
@@ -735,8 +798,36 @@ public sealed class EfReportRepository(
         Guid assessmentId,
         Guid actorUserId,
         bool includeEvidenceLinks,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null)
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        CmmcReportRequestIdentity? identity = null)
     {
+        if (identity is not null)
+        {
+            // Hold the lock until report, creation audit and provenance commit together.
+            await AcquireReportLockAsync("cmmc-readiness", identity.Key, cancellationToken);
+            var existing = await dbContext.Reports.AsNoTracking()
+                .Include(report => report.CurrentClassification)
+                .SingleOrDefaultAsync(report => report.TenantId == tenantContext.TenantId &&
+                    report.Type == ReportType.CmmcReadiness && report.IdempotencyKey == identity.Key,
+                    cancellationToken);
+            if (existing is not null)
+            {
+                if (existing.GeneratedByUserId != actorUserId || existing.RequestFingerprint != identity.Fingerprint)
+                    throw new CmmcReportConflictException();
+
+                await EnsureReportUsableAsync(existing.Id, cancellationToken);
+                var stored = JsonSerializer.Deserialize<CmmcReadinessSnapshotDto>(existing.SnapshotJson, JsonOptions)
+                    ?? throw new InvalidOperationException("The stored CMMC readiness snapshot is invalid.");
+                // CMMC links live inside the snapshot, outside the evidence package join table.
+                var linkedIds = stored.EvidenceLinks.Select(link => link.EvidenceItemId).Distinct().ToArray();
+                var linked = await LoadReportableEvidenceAsync(linkedIds, actorUserId, cancellationToken);
+                if (linked.Count != linkedIds.Length)
+                    return null;
+                EnsureOutputClassification(classification, linked.Values);
+                return CmmcResult(existing, stored) with { IsReplay = true };
+            }
+        }
+
         var assessment = await dbContext.Assessments
             .AsNoTracking()
             .Include(candidate => candidate.Controls)
@@ -768,7 +859,8 @@ public sealed class EfReportRepository(
                 status?.Result ?? AssessmentResult.NotAssessed,
                 ReadGuidArray(status?.EvidenceItemIdsJson ?? "[]"));
         }).ToArray();
-        var reportEvidence = await LoadReportableEvidenceAsync(controlRows, actorUserId, cancellationToken);
+        var evidenceIds = controlRows.SelectMany(row => row.EvidenceItemIds).Distinct().ToArray();
+        var reportEvidence = await LoadReportableEvidenceAsync(evidenceIds, actorUserId, cancellationToken);
         EnsureOutputClassification(classification, reportEvidence.Values);
         var evidenceStatusByControl = BuildEvidenceStatusByControl(controlRows, reportEvidence);
         var progress = controlRows
@@ -903,6 +995,8 @@ public sealed class EfReportRepository(
             Id = Guid.NewGuid(),
             TenantId = tenantContext.TenantId,
             Type = ReportType.CmmcReadiness,
+            IdempotencyKey = identity?.Key,
+            RequestFingerprint = identity?.Fingerprint,
             Title = $"CMMC readiness report - {assessment.Name}",
             Status = ReportStatus.Complete,
             GeneratedAt = generatedAt,
@@ -916,17 +1010,15 @@ public sealed class EfReportRepository(
         ApplyInitialClassification(entity, classification);
         dbContext.Reports.Add(entity);
         await dbContext.SaveChangesAsync(cancellationToken);
-        return new CmmcReadinessReportDto(
-            entity.Id,
-            entity.TenantId,
-            entity.Type,
-            entity.Status,
-            entity.Title,
-            entity.GeneratedAt,
-            entity.GeneratedByUserId,
-            snapshot,
-            entity.ExportHtml) { Classification = ClassificationMetadata.Read(entity.CurrentClassification ?? (IClassifiedContentEntity)entity) };
+        return CmmcResult(entity, snapshot);
     }
+
+    private static CmmcReadinessReportDto CmmcResult(ReportEntity entity, CmmcReadinessSnapshotDto snapshot) =>
+        new(entity.Id, entity.TenantId, entity.Type, entity.Status, entity.Title,
+            snapshot.GeneratedAt, entity.GeneratedByUserId, snapshot, entity.ExportHtml)
+        {
+            Classification = ClassificationMetadata.Read(entity.CurrentClassification ?? (IClassifiedContentEntity)entity)
+        };
 
     public async Task<SprsReadinessReportDto> SaveSprsReadinessReportAsync(
         SprsReadinessSnapshotDto snapshot,
@@ -984,9 +1076,32 @@ public sealed class EfReportRepository(
         };
     }
 
-    public async Task AcquireSprsReadinessIdempotencyLockAsync(
+    internal async Task<ReportEntity?> FindReplayAsync(
+        ReportType type, Guid actorUserId, ReportRequestIdentity? identity, CancellationToken cancellationToken,
+        ContentClassificationRequest? packageClassification = null)
+    {
+        if (identity is null) return null;
+
+        // The application transaction holds this lock through creation, audit and provenance.
+        await AcquireReportLockAsync(type.ToString(), identity.Key, cancellationToken);
+        var existing = await dbContext.Reports.AsNoTracking()
+            .Include(report => report.CurrentClassification)
+            .SingleOrDefaultAsync(report => report.TenantId == tenantContext.TenantId &&
+                report.Type == type && report.IdempotencyKey == identity.Key, cancellationToken);
+        if (existing is null) return null;
+        if (existing.GeneratedByUserId != actorUserId || existing.RequestFingerprint != identity.Fingerprint)
+            throw new ReportRequestConflictException();
+
+        await EnsureReportUsableAsync(existing.Id, cancellationToken, packageClassification);
+        return existing;
+    }
+
+    public Task AcquireSprsReadinessIdempotencyLockAsync(
         string idempotencyKey,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        AcquireReportLockAsync("sprs-readiness", idempotencyKey, cancellationToken);
+
+    private async Task AcquireReportLockAsync(string operation, string idempotencyKey, CancellationToken cancellationToken)
     {
         if (!string.Equals(
                 dbContext.Database.ProviderName,
@@ -996,7 +1111,7 @@ public sealed class EfReportRepository(
             return;
         }
 
-        var lockScope = $"{tenantContext.TenantId:N}:sprs-readiness:{idempotencyKey}";
+        var lockScope = $"{tenantContext.TenantId:N}:{operation}:{idempotencyKey}";
         await dbContext.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({lockScope}, 0))",
             cancellationToken);
@@ -1092,7 +1207,8 @@ public sealed class EfReportRepository(
             snapshot,
             entity.ExportHtml) { Classification = ClassificationMetadata.Read(entity.CurrentClassification ?? (IClassifiedContentEntity)entity) };
 
-    private async Task EnsureReportUsableAsync(Guid reportId, CancellationToken cancellationToken)
+    private async Task EnsureReportUsableAsync(Guid reportId, CancellationToken cancellationToken,
+        ContentClassificationRequest? packageClassification = null)
     {
         var report = await dbContext.Reports.AsNoTracking().Include(r => r.CurrentClassification).SingleAsync(
             r => r.Id == reportId && r.TenantId == tenantContext.TenantId, cancellationToken);
@@ -1106,6 +1222,7 @@ public sealed class EfReportRepository(
         var evidenceIds = dbContext.Set<ReportEvidenceEntity>().Where(link => link.ReportId == reportId).Select(link => link.EvidenceItemId);
         var evidence = await dbContext.EvidenceItems.AsNoTracking()
             .Where(item => item.TenantId == tenantContext.TenantId && evidenceIds.Contains(item.Id)).ToArrayAsync(cancellationToken);
+        EnsureOutputClassification(packageClassification, evidence);
         foreach (var item in evidence)
         {
             ContentClassificationPolicy.EnsureProcessable(item.Classification, "Report access");
@@ -1287,14 +1404,10 @@ public sealed class EfReportRepository(
     }
 
     private async Task<IReadOnlyDictionary<Guid, EvidenceItemEntity>> LoadReportableEvidenceAsync(
-        IEnumerable<CmmcControlReportRow> controlRows,
+        Guid[] evidenceIds,
         Guid actorUserId,
         CancellationToken cancellationToken)
     {
-        var evidenceIds = controlRows
-            .SelectMany(row => row.EvidenceItemIds)
-            .Distinct()
-            .ToArray();
         if (evidenceIds.Length == 0)
         {
             return new Dictionary<Guid, EvidenceItemEntity>();
@@ -1450,6 +1563,16 @@ public sealed class EfReportRepository(
         {
             return [];
         }
+    }
+
+    private async Task VerifyScopeAsync(IReadOnlyList<Guid> contracts, IReadOnlyList<Guid> suppliers, CancellationToken ct)
+    {
+        if (contracts.Count > 0 && await dbContext.Contracts.CountAsync(
+                x => x.TenantId == tenantContext.TenantId && contracts.Contains(x.Id), ct) != contracts.Count)
+            throw new ReportScopeNotFoundException();
+        if (suppliers.Count > 0 && await dbContext.Subcontractors.CountAsync(
+                x => x.TenantId == tenantContext.TenantId && suppliers.Contains(x.Id), ct) != suppliers.Count)
+            throw new ReportScopeNotFoundException();
     }
 
     private static IReadOnlyList<string> NormalizeStrings(IEnumerable<string>? values) =>

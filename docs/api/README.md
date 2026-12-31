@@ -2,6 +2,29 @@
 
 The source-of-truth API contract is [`openapi.yaml`](openapi.yaml).
 
+## Retrying report generation
+
+**Implemented** for the six POST routes under `/api/reports/` that generate compliance status, CMMC readiness, SPRS readiness, subcontractor compliance, labor compliance and evidence packages.
+
+1. Create a random UUID for each intentional snapshot. Save it before sending the POST. Send it as the single `Idempotency-Key` header. Keep document details and user data out of the key.
+2. On a timeout or lost response, retry with the same key, tenant, user and inputs. A 201 response with `Idempotency-Replayed: true` identifies the saved snapshot. A 409 means the key conflicts with the submitted operation. Check history before creating a new operation.
+3. After a confirmed success, use a new key for a deliberate new snapshot. PDF requests already use the saved report ID and render version. They do not need this header.
+
+The browser stores a digest of the request scope and the random key in session storage until success. A same-tab reload can recover the operation when the user selects the same inputs again. The app does not restore notes or automatically resubmit. If storage is blocked, generation stops before sending. If the tab is closed, storage is cleared or an earlier request had no key, check report history before retrying.
+
+### Migration and rollback
+
+1. Update clients and retry middleware before upgrading the API. Confirm proxies forward `Idempotency-Key` unchanged and a retry returns the original report ID. Check history for any pending requests from older clients before generating a replacement.
+2. All six report-generation routes require the header by default. With `Reports__RequireIdempotencyKey` unset or `true`, a missing key returns HTTP 400 before generation. SPRS retains its existing validation response. The other five routes return `idempotency_key_required`. Verify the rejected request leaves report and creation audit counts unchanged.
+3. If an older integration needs a temporary rollback, set `Reports__RequireIdempotencyKey=false` on every API instance and restart them together. This restores the former behavior for the five previously optional routes. Each successful unkeyed submission can create another snapshot. SPRS still requires a key. Keyed retries continue to work.
+4. After updating the integration, remove the override or set it to `true` and restart all instances together. Repeat both the missing-key and keyed retry checks. No database migration, record deletion or backfill is needed.
+
+## Report access checks
+
+Evidence packages and subcontractor reports return HTTP 404 for missing or foreign contract or supplier IDs. An empty package scope, including a scope reduced to blank strings or empty UUIDs, returns HTTP 400. Submit a single key without commas for SPRS, including when using the legacy rollback setting.
+
+Labor snapshots generated with sensitive employee details require current `ViewSensitiveEmployeeData` permission in addition to the normal action permission for detail, archive, restore, PDF requests, export status and download. Missing snapshot access returns HTTP 404. Background rendering checks the requesting user's active tenant membership and role before processing these snapshots. History listings do not include the snapshot.
+
 ## Scope
 
 The specification covers the MVP API for a No-CUI government contractor compliance SaaS:

@@ -526,7 +526,7 @@ Steps:
 9. If an authorized API harness is available, attempt:
    - `POST /api/cmmc/assessments`.
    - `PATCH /api/cmmc/assessments/{assessmentId}/controls/{controlId}`.
-   - `POST /api/reports/cmmc-readiness?assessmentId={assessmentId}`.
+   - `POST /api/reports/cmmc-readiness?assessmentId={assessmentId}` with a fresh `Idempotency-Key` UUID and an Unclassified request body.
 10. Confirm each unauthorized mutation returns `403` and does not create, update, archive, or generate records.
 11. Switch local development context to `Compliance Manager` or `Owner`.
 12. Confirm the same CMMC/report actions are available when the role has the required permissions.
@@ -1937,7 +1937,7 @@ Steps:
    - `Evidence links`.
 8. Confirm the section below the metric cards is named `Report content`. Do not expect a literal `Readiness summary` heading in the current UI.
 9. Confirm the report wording says it is workflow guidance only and does not claim legal advice, certification decision, assessor determination, contracting-officer determination, government approval, or government endorsement.
-10. API-harness-only step: if an authorized API test harness is available, generate the same report through `POST /api/reports/cmmc-readiness?assessmentId={assessmentId}`. Retrieve `assessmentId` from `GET /api/cmmc/assessments`; it is not currently displayed in the UI.
+10. API-harness-only step: if an authorized API test harness is available, generate the same report through `POST /api/reports/cmmc-readiness?assessmentId={assessmentId}`. Retrieve `assessmentId` from `GET /api/cmmc/assessments`. Send `{"classification":{"classification":"Unclassified"}}` and a fresh UUID in `Idempotency-Key`. Repeat the same request with the same key and confirm the same report ID and `Idempotency-Replayed: true`.
 11. Confirm the API creates a tenant-scoped report for an authorized report manager and returns `403` for a user without report-generation permission.
 12. Confirm the API rejects a report that would include `Unknown`, `Prohibited`, or real `CUI` evidence in a No-CUI tenant.
 

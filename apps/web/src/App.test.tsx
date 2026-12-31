@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -822,6 +822,7 @@ const {
 }));
 
 vi.mock("@/lib/api", () => ({
+  getApiHeaders: async () => ({}),
   getAiOutputs: vi.fn().mockResolvedValue([]),
   getAiOutputReviewHistory: vi.fn().mockResolvedValue([]),
   reviewAiOutput: vi.fn(),
@@ -1812,6 +1813,59 @@ describe("App", () => {
     );
     expect(screen.getByText("Readiness reports and evidence packages")).toBeInTheDocument();
     expect(screen.queryByText("Audit-ready exports")).not.toBeInTheDocument();
+  });
+
+  it("shows only a current approver's renewal on the dashboard and bell, even when read", async () => {
+    getComplianceOverviewMock.mockResolvedValueOnce(overview);
+    getCurrentUserAccessMock.mockResolvedValueOnce(allWorkflowAccess);
+    const alert = { ...notification, category: "evidence_approval", placeholder: "Independent renewal approval required",
+      linkUrl: "/app#/settings", sourceType: "Evidence administration", readAt: notification.attemptedAt };
+    getNotificationsMock.mockResolvedValue([alert, { ...alert, tenantId: "other", placeholder: "Foreign renewal" },
+      { ...alert, userId: "another", placeholder: "Another user's request" }]);
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByRole("link", { name: "Review in Settings" })).toHaveAttribute("href", "/app#/settings");
+    await user.click(screen.getByLabelText(/^notifications$/i, { selector: "summary" }));
+    expect(await screen.findByRole("link", { name: alert.placeholder })).toHaveAttribute("href", "/app#/settings");
+    expect(screen.queryByText("Foreign renewal")).toBeNull();
+    expect(screen.queryByText("Another user's request")).toBeNull();
+    getNotificationsMock.mockResolvedValue([]);
+    window.dispatchEvent(new Event("fedril:renewal-changed"));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Review in Settings" })).toBeNull());
+  });
+
+  it("rechecks an open Settings panel from both evidence notification links", async () => {
+    getComplianceOverviewMock.mockResolvedValueOnce(overview);
+    getCurrentUserAccessMock.mockResolvedValueOnce(allWorkflowAccess);
+    getTenantInvitationsMock.mockResolvedValueOnce([]);
+    getTenantMembersMock.mockResolvedValueOnce([]);
+    const alert = { ...notification, category: "evidence_renewal", placeholder: "Portal decision",
+      linkUrl: "/app#/settings", sourceType: "Evidence administration", readAt: notification.attemptedAt };
+    getNotificationsMock.mockResolvedValue([alert]);
+    const policy = { status: "Active", mode: "ApprovedPortal", binding: "A".repeat(64),
+      expiresAt: new Date(Date.now() + 3600000).toISOString(), reconfirmationCount: 0,
+      canRequest: true, canApprove: false, canSuspend: true, pending: null, history: [] };
+    const api = vi.fn();
+    for (const revision of [1, 2, 3]) api.mockResolvedValueOnce(Response.json({ ...policy, revision }));
+    const previousUrl = window.location.href;
+    window.history.replaceState(null, "", "/app");
+    vi.stubGlobal("fetch", api);
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByRole("link", { name: "Settings" }));
+      await user.click(await screen.findByText("Check authorization"));
+      await screen.findByText("Active · Revision 1");
+      await user.click(screen.getByLabelText(/^notifications$/i, { selector: "summary" }));
+      await user.click(await screen.findByRole("link", { name: "Open" }));
+      await screen.findByText("Active · Revision 2");
+      await user.click(screen.getByRole("link", { name: alert.placeholder }));
+      await screen.findByText("Active · Revision 3");
+      expect(api).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals();
+      window.history.replaceState(null, "", previousUrl);
+    }
   });
 
   it("TC-16.3 renders assignment notifications and marks them read", async () => {
@@ -4646,6 +4700,100 @@ describe("App", () => {
     await user.click(screen.getByRole("button", { name: /Compliance status report.*View report details/i }));
     expect(getReportArtifactMock).toHaveBeenCalledWith("33333333-3333-3333-3333-333333333331");
     expect(await screen.findByLabelText("Generated report detail")).toBeInTheDocument();
+  });
+
+  it("refreshes report history on focus, return and request without creating a snapshot", async () => {
+    const first = {
+      id: "first", tenantId: allWorkflowAccess.tenantId, type: "CmmcReadiness", status: "Complete",
+      title: "Initial snapshot", generatedAt: "2026-07-27T20:00:00Z",
+      generatedByUserId: allWorkflowAccess.userId, disclaimer: reportDisclaimer
+    };
+    const next = { ...first, id: "second", title: "Other session", generatedAt: "2026-07-27T21:00:00Z" };
+    getCurrentUserAccessMock.mockResolvedValueOnce(restrictedAccess);
+    getComplianceOverviewMock.mockResolvedValueOnce(overview);
+    getRecentReportsMock.mockResolvedValue([first]);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("link", { name: /reports/i }));
+    expect(await screen.findByText(first.title)).toBeVisible();
+    getRecentReportsMock.mockResolvedValue([next, first]);
+    fireEvent.focus(window);
+    expect(await screen.findByText(next.title)).toBeVisible();
+    expect(screen.getAllByTestId("report-card")).toHaveLength(2);
+    getRecentReportsMock.mockRejectedValueOnce(new Error("temporary outage"));
+    await user.click(screen.getByRole("button", { name: "Refresh history" }));
+    expect(await screen.findByText(/could not refresh report history/i)).toBeVisible();
+    expect(screen.getByText(first.title)).toBeVisible();
+    await user.click(screen.getByRole("link", { name: /dashboard/i }));
+    const reads = getRecentReportsMock.mock.calls.length;
+    fireEvent.focus(window);
+    expect(getRecentReportsMock).toHaveBeenCalledTimes(reads);
+    getRecentReportsMock.mockResolvedValue([{ ...next, title: "New on return" }]);
+    await user.click(screen.getByRole("link", { name: /reports/i }));
+    expect(await screen.findByText("New on return")).toBeVisible();
+    expect(screen.queryByText(first.title)).not.toBeInTheDocument();
+    expect(generateCmmcReadinessReportMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects foreign history and hides previously loaded detail on loss of access", async () => {
+    const report = {
+      id: "first", tenantId: restrictedAccess.tenantId, type: "CmmcReadiness", status: "Complete",
+      title: "Authorized report", generatedAt: "2026-07-27T20:00:00Z",
+      generatedByUserId: allWorkflowAccess.userId, disclaimer: reportDisclaimer
+    };
+    getCurrentUserAccessMock.mockResolvedValueOnce(restrictedAccess);
+    getComplianceOverviewMock.mockResolvedValueOnce(overview);
+    getRecentReportsMock.mockResolvedValue([report]);
+    getReportArtifactMock.mockResolvedValueOnce({ ...report, snapshot: { openGaps: [] } });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("link", { name: /reports/i }));
+    await user.click(await screen.findByTestId("report-card"));
+    expect(await screen.findByLabelText("Generated report detail")).toBeVisible();
+    getRecentReportsMock.mockRejectedValueOnce(Object.assign(new Error("Forbidden"), { status: 403 }));
+    fireEvent(document, new Event("visibilitychange"));
+    expect(await screen.findByText(/history is unavailable/i)).toBeVisible();
+    expect(screen.queryByLabelText("Generated report detail")).not.toBeInTheDocument();
+    expect(screen.queryByText(report.title)).not.toBeInTheDocument();
+    getRecentReportsMock.mockResolvedValueOnce([{ ...report, tenantId: "other", title: "Foreign report" }]);
+    await user.click(screen.getByRole("button", { name: "Refresh history" }));
+    expect(screen.queryByText("Foreign report")).not.toBeInTheDocument();
+    expect(screen.getByText(/history is unavailable/i)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Refresh history" }));
+    expect(await screen.findByText(report.title)).toBeVisible();
+    expect(screen.queryByLabelText("Generated report detail")).not.toBeInTheDocument();
+  });
+
+  it("keeps one readiness snapshot on double click and ignores a late history response", async () => {
+    const local = {
+      id: "local", tenantId: allWorkflowAccess.tenantId, type: "CmmcReadiness", status: "Complete",
+      title: "Local snapshot", generatedAt: "2026-07-27T20:00:00Z", snapshot: { openGaps: [] },
+      generatedByUserId: allWorkflowAccess.userId, disclaimer: reportDisclaimer
+    };
+    getComplianceOverviewMock.mockResolvedValueOnce(overview);
+    getCurrentUserAccessMock.mockResolvedValueOnce(allWorkflowAccess);
+    getCmmcAssessmentsMock.mockResolvedValueOnce([cmmcAssessment]);
+    generateCmmcReadinessReportMock.mockResolvedValue({ data: local, error: null });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("link", { name: /reports/i }));
+    await user.selectOptions(screen.getByLabelText("Workflow classification"), "Unclassified");
+    let finish!: (rows: unknown[]) => void;
+    getRecentReportsMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    fireEvent.focus(window);
+    await user.dblClick(screen.getByRole("button", { name: "Generate readiness" }));
+    expect(generateCmmcReadinessReportMock).toHaveBeenCalledTimes(1);
+    await act(async () => finish([]));
+    expect(screen.getByTestId("report-card")).toHaveTextContent(local.title);
+    const remote = { ...local, id: "remote", title: "Remote snapshot", generatedAt: "2026-07-27T21:00:00Z" };
+    getRecentReportsMock.mockResolvedValue([remote, local]);
+    await user.click(screen.getByRole("button", { name: "Refresh history" }));
+    const cards = screen.getAllByTestId("report-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toHaveTextContent(remote.title);
+    expect(cards[1]).toHaveTextContent(local.title);
+    expect(screen.getByLabelText("Generated report detail")).toHaveTextContent(local.title);
+    expect(generateCmmcReadinessReportMock).toHaveBeenCalledTimes(1);
   });
 
   it("UAT-13 reloads persisted report history and fetches detail when a recent report is clicked", async () => {

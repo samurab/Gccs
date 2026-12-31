@@ -25,13 +25,15 @@ public interface IReportRepository
 
     Task<ComplianceStatusReportDto> GenerateComplianceStatusReportAsync(
         Guid actorUserId,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null);
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        ReportRequestIdentity? identity = null);
 
     Task<CmmcReadinessReportDto?> GenerateCmmcReadinessReportAsync(
         Guid assessmentId,
         Guid actorUserId,
         bool includeEvidenceLinks,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null);
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        CmmcReportRequestIdentity? identity = null);
 
     Task<SprsReadinessReportDto> SaveSprsReadinessReportAsync(
         SprsReadinessSnapshotDto snapshot,
@@ -54,7 +56,8 @@ public interface IReportRepository
         EvidencePackageGenerateRequest request,
         Guid actorUserId,
         bool includeDraftOrRejectedEvidence,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null);
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        ReportRequestIdentity? identity = null);
 
     Task<EvidencePackageReportDto?> GetEvidencePackageAsync(
         Guid reportId,
@@ -63,7 +66,8 @@ public interface IReportRepository
     Task<SubcontractorComplianceReportDto> GenerateSubcontractorComplianceReportAsync(
         Guid? contractId,
         Guid actorUserId,
-        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null);
+        CancellationToken cancellationToken = default, Gccs.Application.Common.ContentClassificationRequest? classification = null,
+        ReportRequestIdentity? identity = null);
 }
 
 public sealed record ExistingSprsReadinessReportDto(
@@ -79,8 +83,11 @@ public sealed record ComplianceStatusReportDto(
     DateTimeOffset GeneratedAt,
     Guid GeneratedByUserId,
     ComplianceStatusReportSnapshotDto Snapshot,
-    string ExportHtml)
+    string ExportHtml) : IReplayableReport
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsReplay { get; init; }
+
     public Gccs.Application.Common.ContentClassificationDto? Classification { get; init; }
     public string Disclaimer => ReportArtifactLanguage.WorkflowGuidanceDisclaimer;
 }

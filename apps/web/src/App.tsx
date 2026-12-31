@@ -1,3 +1,6 @@
+import { EvidenceAdministration, evidenceNotificationOpened } from "./EvidenceAdministration";
+import { runReportRequest } from "./lib/reportRetry";
+import { CustomerHeldEvidence } from "./CustomerHeldEvidence";
 import {
   Archive,
   AlertTriangle,
@@ -104,6 +107,7 @@ import {
   getEvidencePackage,
   getRecentReports,
   getReportArtifact,
+  type ApiMutationResult,
   getReportExport,
   getCompanyProfile,
   getCmmcAssessments,
@@ -257,6 +261,7 @@ type WorkspaceRoute =
 type LoadState = "loading" | "ready" | "error";
 type AccessLoadState = "loading" | "ready" | "error";
 type ReportArtifact = |ComplianceStatusReport | CmmcReadinessReport | SprsReadinessReport | SubcontractorComplianceReport | EvidencePackageReport;
+type ReportHistoryStatus = "loading" | "ready" | "failed" | "denied";
 type ReportDetailStatus = "idle" | "loading" | "ready" | "failed";
 
 const tenantModeUpdateTimeoutMs = 15000;
@@ -711,6 +716,9 @@ export function App() {
   const [workflowSelection, setWorkflowSelection] = useState({ context: "", value: "" });
   const [classificationRefresh, setClassificationRefresh] = useState(0);
   const [recentReports, setRecentReports] = useState<ReportHistoryItem[]>([]);
+  const historyRequest = useRef<symbol | null>(null);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
+  const [historyStatus, setHistoryStatus] = useState<ReportHistoryStatus>("loading");
   const [selectedReport, setSelectedReport] = useState<ReportArtifact | null>(null);
   const [reportDetailStatus, setReportDetailStatus] = useState<ReportDetailStatus>("idle");
   const [reportDetailMessage, setReportDetailMessage] = useState("");
@@ -787,7 +795,6 @@ export function App() {
   const [subcontractorDetailMessage, setSubcontractorDetailMessage] = useState("");
   const [reportStatus, setReportStatus] = useState<"idle" | "loading" | "ready" | "failed">("idle");
   const [reportMessage, setReportMessage] = useState("");
-  const pendingSprsReportRequest = useRef<{ fingerprint: string; idempotencyKey: string ;} | null>(null);
   const [notificationPreferenceStatus, setNotificationPreferenceStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [notificationPreferenceMessage, setNotificationPreferenceMessage] = useState("");
   const [tenantModeStatus, setTenantModeStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
@@ -1032,9 +1039,7 @@ export function App() {
         const nextSubcontractorEvidenceRequests = nextSubcontractors[0]
           ? await getSubcontractorEvidenceRequests(nextSubcontractors[0].id)
           : [];
-        const [nextApprovedEvidencePackages, nextRecentReports] = canLoadReports
-          ? await Promise.all([getApprovedEvidencePackages(), getRecentReports()])
-          : [[], []];
+        const nextApprovedEvidencePackages = canLoadReports ? await getApprovedEvidencePackages() : [];
         const nextContractClauses = nextContracts[0] ? await getContractClauses(nextContracts[0].id) : [];
         const nextContractDeliverables = nextContracts[0] ? await getContractDeliverables(nextContracts[0].id) : [];
         const nextContractDocuments = nextContracts[0] ? await getContractDocuments(nextContracts[0].id) : [];
@@ -1098,7 +1103,6 @@ export function App() {
           setSubcontractorEvidenceRequests(nextSubcontractorEvidenceRequests);
           setSubcontractorDetailStatus(canLoadSubcontractors ? "ready" : "idle");
           setApprovedEvidencePackages(nextApprovedEvidencePackages);
-          setRecentReports(nextRecentReports);
           setSelectedReport(null);
           setReportDetailStatus("idle");
           setReportDetailMessage("");
@@ -1170,6 +1174,78 @@ export function App() {
       isMounted = false;
     };
   }, [clauseCandidateReviewStatusFilter, workspaceInitialized]);
+
+  const canReceiveRenewals = loadState === "ready" && !!access.tenantId && !!access.userId &&
+    ["ManageUsers", "ViewEvidence", "ViewContracts", "ViewObligations"].every(p => access.permissions.includes(p));
+  const scopedNotifications = notifications.filter(n => n.tenantId === access.tenantId && n.userId === access.userId &&
+    (n.category !== "portal_approval" && n.category !== "evidence_approval" && n.category !== "evidence_renewal" || canReceiveRenewals));
+  const approval = scopedNotifications.find(n => n.category === "evidence_approval" || n.category === "portal_approval");
+  useEffect(() => {
+    if (!canReceiveRenewals) return;
+    let current = true;
+    async function refresh() {
+      if (document.hidden) return;
+      const items = await getNotifications();
+      if (current) setNotifications(items);
+    }
+    const timer = window.setInterval(refresh, 60000);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("fedril:renewal-changed", refresh);
+    return () => {
+      current = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("fedril:renewal-changed", refresh);
+    };
+  }, [canReceiveRenewals, access.tenantId, access.userId]);
+
+  const historyEnabled = loadState === "ready" && activeRoute === "reports" &&
+    hasAnyPermission(access, ["ViewReports", "ManageReports"]);
+  useEffect(() => {
+    if (!historyEnabled || !access.tenantId || !access.userId) return;
+
+    async function refreshHistory() {
+      if (document.hidden) return;
+      const request = Symbol();
+      historyRequest.current = request;
+      try {
+        const rows = await getRecentReports();
+        if (request !== historyRequest.current) return;
+        if (rows.some(row => row.tenantId !== access.tenantId)) {
+          denyHistory();
+          return;
+        }
+        setRecentReports(rows);
+        setHistoryStatus("ready");
+      } catch (error) {
+        if (request !== historyRequest.current) return;
+        if (error instanceof Error && "status" in error && (error.status === 401 || error.status === 403)) {
+          denyHistory();
+          return;
+        }
+        setHistoryStatus(current => current === "denied" ? current : "failed");
+      }
+    }
+
+    function denyHistory() {
+      setHistoryStatus("denied");
+      setRecentReports([]);
+      setGeneratedReports([]);
+      setSelectedReport(null);
+      setReportDetailStatus("idle");
+    }
+
+    void refreshHistory();
+    window.addEventListener("focus", refreshHistory);
+    document.addEventListener("visibilitychange", refreshHistory);
+    const timer = window.setInterval(refreshHistory, 30_000);
+    return () => {
+      historyRequest.current = null;
+      window.removeEventListener("focus", refreshHistory);
+      document.removeEventListener("visibilitychange", refreshHistory);
+      window.clearInterval(timer);
+    };
+  }, [historyEnabled, access.tenantId, access.userId, historyRefresh]);
 
   const handleWorkspaceInitialized = useCallback(() => {
     setWorkspaceInitialized(true);
@@ -2173,6 +2249,7 @@ export function App() {
     if (item.entityType === "ContractDocument")
       setContractDocuments((current )=> current.map((d )=> d.id === item.id ? { ...d, classification: item.classification } : d));
     if (item.entityType === "Report") {
+      historyRequest.current = null;
       setRecentReports((current )=> current.map((r )=> r.id === item.id ? { ...r, classification: item.classification } : r));
       setApprovedEvidencePackages((current )=> current.map((r )=> r.reportId === item.id ? { ...r, classification: item.classification } : r));
     }
@@ -2411,11 +2488,21 @@ export function App() {
     setNotificationPreferenceMessage(result.error ?? "Due-date reminder run could not be completed.");
   }
 
+  // Keep a failed operation available for a same-input retry in this tab.
+  async function requestReport<T>(
+    kind: string,
+    inputs: unknown,
+    send: (key: string) => Promise<ApiMutationResult<T>>
+  ) {
+    return runReportRequest([access.tenantId, access.userId, kind, workflowClassification, inputs], send);
+  }
+
   async function handleComplianceReportGenerate() {
     if (!workflowClassification) { setReportMessage("Select a workflow classification before report generation."); return; }
     setReportStatus("loading");
     setReportMessage("");
-    const result = await generateComplianceStatusReport(workflowClassification);
+    const result = await requestReport("status", null, key =>
+      generateComplianceStatusReport(workflowClassification, key));
     handleGeneratedReportResult(result.data, result.error, "Compliance status report generated.");
   }
 
@@ -2423,7 +2510,8 @@ export function App() {
     if (!workflowClassification) { setReportMessage("Select a workflow classification before report generation."); return; }
     setReportStatus("loading");
     setReportMessage("");
-    const result = await generateCmmcReadinessReport(assessmentId, workflowClassification);
+    const result = await requestReport("cmmc", assessmentId, key =>
+      generateCmmcReadinessReport(assessmentId, workflowClassification, key));
     handleGeneratedReportResult(result.data, result.error, "CMMC readiness report generated.");
   }
 
@@ -2443,18 +2531,8 @@ export function App() {
       leadershipReviewStatus,
       conditionalDeductionSelections
     };
-    const fingerprint = JSON.stringify({ assessmentId, request, classification: workflowClassification });
-    const pendingRequest = pendingSprsReportRequest.current?.fingerprint === fingerprint
-      ? pendingSprsReportRequest.current
-      : { fingerprint, idempotencyKey: crypto.randomUUID() };
-    pendingSprsReportRequest.current = pendingRequest;
-    const result = await generateSprsReadinessReport(
-      assessmentId,
-      request,
-      workflowClassification,
-      pendingRequest.idempotencyKey
-    );
-    if (result.data) pendingSprsReportRequest.current = null;
+    const result = await requestReport("sprs", [assessmentId, request], key =>
+      generateSprsReadinessReport(assessmentId, request, workflowClassification, key));
     handleGeneratedReportResult(result.data, result.error, "Draft SPRS readiness report generated. No score was submitted to SPRS.");
   }
 
@@ -2462,7 +2540,8 @@ export function App() {
     if (!workflowClassification) { setReportMessage("Select a workflow classification before report generation."); return; }
     setReportStatus("loading");
     setReportMessage("");
-    const result = await generateSubcontractorComplianceReport(workflowClassification, contractId);
+    const result = await requestReport("supplier", contractId, key =>
+      generateSubcontractorComplianceReport(workflowClassification, contractId, key));
     handleGeneratedReportResult(result.data, result.error, "Subcontractor compliance report generated.");
   }
 
@@ -2470,10 +2549,11 @@ export function App() {
     if (!workflowClassification) { setReportMessage("Select a workflow classification before report generation."); return; }
     setReportStatus("loading");
     setReportMessage("");
-    const result = await generateEvidencePackage(request, workflowClassification);
+    const result = await requestReport("package", request, key =>
+      generateEvidencePackage(request, workflowClassification, key));
 
     if (result.data) {
-      setGeneratedReports((currentReports) => [result.data!, ...currentReports]);
+      setGeneratedReports((currentReports) => [result.data!, ...currentReports.filter(item => item.id !== result.data!.id)]);
       setSelectedReport(result.data);
       setReportDetailStatus("ready");
       setReportDetailMessage("");
@@ -2493,7 +2573,10 @@ export function App() {
     successMessage: string
   ) {
     if (report) {
-      setGeneratedReports((currentReports) => [report, ...currentReports]);
+      // An earlier history read cannot include this just-committed snapshot.
+      historyRequest.current = null;
+      setHistoryStatus(current => current === "loading" ? "ready" : current);
+      setGeneratedReports(current => [report, ...current.filter(item => item.id !== report.id)]);
       setRecentReports((currentReports) => [
         reportHistoryItem(report),
         ...currentReports.filter((candidate) => candidate.id !== report.id)
@@ -2553,6 +2636,7 @@ export function App() {
       return false;
     }
 
+    historyRequest.current = null;
     const updatedReport = result.data;
     setSelectedReport(updatedReport);
     setGeneratedReports((reports) =>
@@ -2738,7 +2822,7 @@ export function App() {
           }
           actions={
             <div className="tenant-context" aria-label="Current tenant context">
-              <NotificationCenter notifications={notifications} onMarkRead={handleNotificationRead}
+              <NotificationCenter notifications={scopedNotifications} onMarkRead={handleNotificationRead}
                 onOpen={handleNotificationCenterOpen} />
               <span>{activeTenantName}</span>
               <strong>{overview.mvpDataPosture}</strong>
@@ -2790,6 +2874,12 @@ export function App() {
                 group={activeRoute} tenantId={currentTenant.id} permissions={access.permissions} onChanged={handleClassificationChanged} />
               <CuiEscalationQueue tenantId={currentTenant.id} permissions={access.permissions} />
             </>)}
+          {activeRoute === "dashboard" && approval && (
+            <aside className="route-panel renewal-indicator" aria-label={approval.category === "portal_approval" ? "Pending portal approval" : "Pending evidence renewal"}>
+              <div><strong>{approval.category === "portal_approval" ? "Portal configuration awaiting your approval" : "Evidence renewal awaiting your approval"}</strong><p>{approval.placeholder}</p></div>
+              <a href="/app#/settings">Review in Settings</a>
+            </aside>
+          )}
           {activeRoute === "dashboard" ? (
             <DashboardView overview={overview} />
           ) : activeRoute === "profile" ? (
@@ -2854,6 +2944,7 @@ export function App() {
             />
           ) : activeRoute === "obligations" ? (
             <ObligationsView
+              workflowContext={workflowContext}
               contracts={contracts}
               canManageObligations={canManageObligations}
               currentRoles={access.roles}
@@ -2973,6 +3064,8 @@ export function App() {
               evidenceItems={evidenceItems}
               generatedReports={generatedReports}
               recentReports={recentReports}
+              historyStatus={historyStatus}
+              onRefreshHistory={() => setHistoryRefresh(current => current + 1)}
               message={reportMessage}
               obligationItems={obligationDashboardItems}
               reportDetailMessage={reportDetailMessage}
@@ -3091,6 +3184,11 @@ function NotificationCenter({
   onOpen: () => Promise<void>;
 }) {
   const detailsRef = useRef<HTMLDetailsElement>(null);
+  function openNotification(notification: NotificationCenterItem) {
+    if (["portal_approval", "evidence_approval", "evidence_renewal"].includes(notification.category)) {
+      window.dispatchEvent(new Event(evidenceNotificationOpened));
+    }
+  }
   const unreadCount = notifications.filter((notification) => !notification.readAt).length;
   const visibleNotifications = notifications.slice(0, 6);
 
@@ -3142,6 +3240,7 @@ function NotificationCenter({
               <div>
                 <a
                   className="notification-center__task-link"
+                  onClick={() => openNotification(notification)}
                   href={getNotificationOpenUrl(notification.linkUrl)}
                 >
                   <strong>{notification.placeholder}</strong>
@@ -3152,7 +3251,7 @@ function NotificationCenter({
                 </small>
               </div>
               <div className="notification-center__actions">
-                <a href={getNotificationOpenUrl(notification.linkUrl)}>
+                <a href={getNotificationOpenUrl(notification.linkUrl)} onClick={() => openNotification(notification)}>
                   Open
                 </a>
                 {!notification.readAt ? (
@@ -3943,6 +4042,7 @@ function contractFormToRequest(form: ContractFormState): UpsertContractRequest {
 }
 
 function ObligationsView({
+  workflowContext,
   assignmentCandidates,
   canManageObligations,
   clauseLibrary,
@@ -3960,6 +4060,7 @@ function ObligationsView({
   onStatusUpdate,
   status
 }: {
+  workflowContext: string;
   canManageObligations: boolean;
   clauseLibrary: ReactNode;
   contracts: ContractRecord[];
@@ -4229,6 +4330,7 @@ function ObligationsView({
       )}
 
       <ObligationDetailPanel
+        workflowContext={workflowContext}
         key={`${detail?.id ?? "none"}:${detail?.assignedUserId ?? detail?.assignedRoleName ?? "default"}`}
         canManageObligations={canManageObligations}
         detail={detail}
@@ -4246,6 +4348,7 @@ function ObligationsView({
 }
 
 function ObligationDetailPanel({
+  workflowContext,
   assignmentCandidates,
   canManageObligations,
   detail,
@@ -4255,6 +4358,7 @@ function ObligationDetailPanel({
   onStatusUpdate,
   status
 }: {
+  workflowContext: string;
   canManageObligations: boolean;
   detail: ContractObligationDetail | null;
   panelRef: RefObject<HTMLElement | null>;
@@ -4425,6 +4529,12 @@ function ObligationDetailPanel({
           )}
         </div>
       </div>
+
+      <CustomerHeldEvidence
+        key={JSON.stringify([workflowContext, detail.contractClauseId, detail.obligationId])}
+        contractClauseId={detail.contractClauseId}
+        obligationId={detail.obligationId}
+      />
 
       <form
         key={detail.id}
@@ -8078,6 +8188,8 @@ function ReportsView({
   evidenceItems,
   generatedReports,
   recentReports,
+  historyStatus,
+  onRefreshHistory,
   message,
   obligationItems,
   onApprovedEvidencePackageSelect,
@@ -8107,6 +8219,8 @@ function ReportsView({
   classificationConfirmed: boolean;
   generatedReports: ReportArtifact[];
   recentReports: ReportHistoryItem[];
+  historyStatus: ReportHistoryStatus;
+  onRefreshHistory: () => void;
   message: string;
   obligationItems: ContractObligationDashboardItem[];
   onApprovedEvidencePackageSelect: (reportId: string) => Promise<void>;
@@ -8131,10 +8245,11 @@ function ReportsView({
   status: "idle" | "loading" | "ready" | "failed";
   subcontractors: Subcontractor[];
 }) {
-  const generatedReportIds = new Set(generatedReports.map((report) => report.id));
+  // The server owns history and ordering. Locally generated snapshots only enrich matching cards.
+  const localReports = new Map(generatedReports.map(report => [report.id, report]));
   const visibleReports: Array<ReportArtifact | ReportHistoryItem> = [
-    ...generatedReports,
-    ...recentReports.filter((report) => !generatedReportIds.has(report.id))
+    ...generatedReports.filter(report => "manifest" in report),
+    ...recentReports.map(row => ({ ...localReports.get(row.id), ...row }))
   ];
   const [assessmentId, setAssessmentId] = useState(assessments[0]?.id ?? "");
   const selectedAssessment = assessments.find((assessment) => assessment.id === assessmentId);
@@ -8206,6 +8321,9 @@ function ReportsView({
             </section>
             <section className="evidence-metadata">
               <h3>CMMC readiness</h3>
+              <p className="report-generation-card__summary">
+                Generate readiness saves a new snapshot. Use Refresh history to see existing reports.
+              </p>
               <label>
                 <span>Assessment</span>
                 <select value={assessmentId} onChange={(event) => setAssessmentId(event.target.value)}>
@@ -8226,7 +8344,10 @@ function ReportsView({
                 <button
                   type="button"
                   disabled={!classificationConfirmed || !assessmentId || status === "loading"}
-                  onClick={() => void onCmmcReportGenerate(assessmentId)}
+                  onClick={event => {
+                    // A fast response can re-enable the button before the second click.
+                    if (event.detail <= 1) void onCmmcReportGenerate(assessmentId);
+                  }}
                 >
                   <ShieldCheck size={16} aria-hidden="true" />
                   <span>Generate readiness</span>
@@ -8433,7 +8554,13 @@ function ReportsView({
       <div className="report-action-grid report-library-grid">
         <section className="evidence-metadata">
           <h3>Recent generated reports</h3>
-          {visibleReports.length > 0 ? (
+          <button type="button" onClick={onRefreshHistory}>Refresh history</button>
+          {historyStatus === "failed" && (
+            <p role="alert">Could not refresh report history. Previously loaded reports may be out of date.</p>
+          )}
+          {historyStatus === "denied" ? (
+            <p role="alert">Report history is unavailable for this session.</p>
+          ) : visibleReports.length > 0 ? (
             <div className="evidence-list">
               {visibleReports.map((report) => (
                 <button
@@ -8456,9 +8583,11 @@ function ReportsView({
                 </button>
               ))}
             </div>
-          ) : (
+          ) : historyStatus === "loading" ? (
+            <LoadingState label="Loading report history" />
+          ) : historyStatus === "ready" ? (
             <EmptyState title="No reports have been generated yet" body="Use the report actions above to create persisted tenant-scoped snapshots." />
-          )}
+          ) : null}
         </section>
         <section className="evidence-metadata">
           <h3>Approved evidence packages</h3>
@@ -8494,7 +8623,7 @@ function ReportsView({
           {reportDetailMessage}
         </Alert>
       ) : null}
-      {reportDetailStatus === "ready" && selectedReport ? (
+      {historyStatus !== "denied" && reportDetailStatus === "ready" && selectedReport ? (
         <ReportDetailPanel
           canArchive={canArchiveReports && "snapshot" in selectedReport}
           canExport={canExportReports && "snapshot" in selectedReport}
@@ -9027,6 +9156,7 @@ function NotificationPreferencesPanel({
       <div className="settings-workspace">
         <form className="evidence-metadata" onSubmit={submit}>
           <h3>Preference toggles</h3>
+          <p>Evidence requests also controls renewal emails when enabled. In-app renewal notices remain available. This preference also covers portal decisions.</p>
           <div className="preference-toggle-grid">
             {(
               [
@@ -10680,6 +10810,9 @@ function SettingsView({
 
   return (
     <>
+      {canManageUsers && currentTenant && currentUserId && (
+        <EvidenceAdministration key={`${currentTenant.id}:${currentUserId}`} />
+      )}
       {canManageTenant ? (
         <>
           <TenantModePanel

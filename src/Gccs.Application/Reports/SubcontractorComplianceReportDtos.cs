@@ -12,8 +12,11 @@ public sealed record SubcontractorComplianceReportDto(
     DateTimeOffset GeneratedAt,
     Guid GeneratedByUserId,
     SubcontractorComplianceSnapshotDto Snapshot,
-    string ExportCsv)
+    string ExportCsv) : IReplayableReport
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsReplay { get; init; }
+
     public Gccs.Application.Common.ContentClassificationDto? Classification { get; init; }
     public string Disclaimer => ReportArtifactLanguage.WorkflowGuidanceDisclaimer;
 }

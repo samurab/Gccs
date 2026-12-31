@@ -13,7 +13,10 @@ public sealed record AssignmentEmailMessage(
     Guid DeliveryId,
     string RecipientEmail,
     string RecipientDisplayName,
-    string AssignmentUrl);
+    string AssignmentUrl)
+{
+    public RenewalAlert? Renewal { get; init; }
+}
 
 public sealed record AssignmentEmailSendResult(string ProviderMessageId);
 

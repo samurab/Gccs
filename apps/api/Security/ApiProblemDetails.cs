@@ -16,7 +16,11 @@ public static class ApiProblemDetails
             : problem.Detail;
 
         problem.Extensions.TryAdd("errorCode", DefaultErrorCode(statusCode));
-        problem.Extensions.TryAdd("traceId", context.HttpContext.TraceIdentifier);
+        // A caller can also supply a distributed trace parent. Return the locally generated ID here.
+        if (ApiRequestDiagnostics.IsExternalReference(context.HttpContext))
+            problem.Extensions["traceId"] = ApiCorrelation.Get(context.HttpContext);
+        else
+            problem.Extensions.TryAdd("traceId", context.HttpContext.TraceIdentifier);
         problem.Extensions.TryAdd("correlationId", ApiCorrelation.Get(context.HttpContext));
     }
 

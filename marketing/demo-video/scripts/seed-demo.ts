@@ -202,7 +202,12 @@ export async function seedDemo() {
 
   const reports = await requestJson<JsonRecord[]>("/api/reports/recent?limit=25", {}, "load readiness summaries");
   if (!reports.some((report) => report.type === "ComplianceStatus")) {
-    await requestJson("/api/reports/compliance-status", {method: "POST"}, "generate the leadership readiness summary");
+    // This fixture represents one intended snapshot, even across interrupted seed runs.
+    await requestJson("/api/reports/compliance-status", {
+      method: "POST",
+      headers: {"Idempotency-Key": "70cb0a73-b013-4cb2-b8e2-b6a02c62f238"},
+      body: JSON.stringify({classification: {classification: "Unclassified"}})
+    }, "generate the leadership readiness summary");
   }
 
   obligations = await requestJson<JsonRecord[]>(
@@ -243,7 +248,7 @@ async function requestJson<T = JsonRecord>(path: string, init: RequestInit, oper
   const url = new URL(path, apiBaseUrl);
   const response = await fetch(url, {
     ...init,
-    headers: privateHeaders,
+    headers: {...Object.fromEntries(new Headers(init.headers)), ...privateHeaders},
     signal: AbortSignal.timeout(30_000)
   });
   if (!response.ok) {

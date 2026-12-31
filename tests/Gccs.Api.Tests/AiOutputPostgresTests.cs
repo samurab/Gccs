@@ -161,6 +161,7 @@ public sealed class AiOutputPostgresTests : IClassFixture<WebApplicationFactory<
             request.Headers.Add("X-Gccs-Dev-Auth", "true");
             request.Headers.Add("X-Gccs-Dev-Tenant", tenant.ToString());
             request.Headers.Add("X-Gccs-Dev-User", actor.ToString());
+            ClassifiedWorkflowTestData.AddReportKey(request);
             request.Headers.Add("X-Gccs-Dev-Permissions", Permission.ManageReports.ToString());
             using var response = await client.SendAsync(request);
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);

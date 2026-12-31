@@ -451,6 +451,7 @@ public sealed class GuardedAssistantEndpointTests : IClassFixture<WebApplication
     private static HttpRequestMessage Request<T>(HttpMethod method, string path, T body, Guid tenantId, Guid userId, params Permission[] permissions)
     {
         var request = new HttpRequestMessage(method, path) { Content = JsonContent.Create(body, options: JsonOptions) };
+        ClassifiedWorkflowTestData.AddReportKey(request);
         request.Headers.Add("X-Gccs-Dev-Auth", "true");
         request.Headers.Add("X-Gccs-Dev-Tenant", tenantId.ToString());
         request.Headers.Add("X-Gccs-Dev-User", userId.ToString());

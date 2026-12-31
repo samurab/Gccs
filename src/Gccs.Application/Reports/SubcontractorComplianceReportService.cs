@@ -17,7 +17,7 @@ public sealed class SubcontractorComplianceReportService(
         Guid? contractId,
         Guid actorUserId,
         CancellationToken cancellationToken = default, ContentClassificationRequest? classification = null,
-        Guid? aiOutputId = null) =>
+        Guid? aiOutputId = null, string? idempotencyKey = null) =>
         transaction.ExecuteAsync(async transactionCancellationToken =>
     {
         await ClassifiedWorkflowValidation.ConfirmAsync(classificationPolicy, classification, TenantDataHandlingWorkflow.Report, actorUserId, transactionCancellationToken);
@@ -30,7 +30,10 @@ public sealed class SubcontractorComplianceReportService(
             actorUserId,
             transactionCancellationToken);
 
-        var report = await repository.GenerateSubcontractorComplianceReportAsync(contractId, actorUserId, transactionCancellationToken, classification);
+        var identity = ReportRequestIdentity.From(idempotencyKey, new { actorUserId, classification, aiOutputId, contractId });
+        var report = await repository.GenerateSubcontractorComplianceReportAsync(contractId, actorUserId, transactionCancellationToken, classification, identity);
+        if (report.IsReplay) return report;
+
         await auditEventWriter.WriteAsync(
             report.TenantId,
             actorUserId,

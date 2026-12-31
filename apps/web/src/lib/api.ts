@@ -2749,6 +2749,7 @@ export async function acceptTenantInvitation(
 }
 
 export function selectTenant(tenantId: string) {
+  window.dispatchEvent(new Event("fedril:identity-changing"));
   window.localStorage.setItem(selectedTenantStorageKey, tenantId);
 }
 
@@ -2790,6 +2791,7 @@ export function selectDevelopmentTestingContext(
   userId?: string | null,
   email?: string | null
 ) {
+  window.dispatchEvent(new Event("fedril:identity-changing"));
   window.localStorage.setItem(selectedTenantStorageKey, tenantId);
   window.localStorage.setItem(developmentRoleStorageKey, role);
   if (userId) {
@@ -4048,7 +4050,7 @@ export async function getApprovedEvidencePackages(): Promise<ApprovedEvidencePac
 }
 
 export async function getRecentReports(limit = 25): Promise<ReportHistoryItem[]> {
-  return getJson<ReportHistoryItem[]>(`/api/reports/recent?limit=${encodeURIComponent(limit)}`, []);
+  return getRequiredJson<ReportHistoryItem[]>(`/api/reports/recent?limit=${encodeURIComponent(limit)}`);
 }
 
 export async function getReportArtifact(reportId: string): Promise<ReportArtifactDetail> {
@@ -4112,20 +4114,24 @@ export async function getEvidencePackage(
 
 export async function generateComplianceStatusReport(
   classification: string,
+  idempotencyKey: string,
 ): Promise<ApiMutationResult<ComplianceStatusReport>> {
   return postJsonResult<ComplianceStatusReport>(
     "/api/reports/compliance-status",
     { classification: { classification } },
+    { "Idempotency-Key": idempotencyKey },
   );
 }
 
 export async function generateCmmcReadinessReport(
   assessmentId: string,
   classification: string,
+  idempotencyKey: string,
 ): Promise<ApiMutationResult<CmmcReadinessReport>> {
   return postJsonResult<CmmcReadinessReport>(
     `/api/reports/cmmc-readiness?assessmentId=${encodeURIComponent(assessmentId)}`,
     { classification: { classification } },
+    { "Idempotency-Key": idempotencyKey },
   );
 }
 
@@ -4144,7 +4150,8 @@ export async function generateSprsReadinessReport(
 
 export async function generateSubcontractorComplianceReport(
   classification: string,
-  contractId?: string,
+  contractId: string | undefined,
+  idempotencyKey: string,
 ): Promise<ApiMutationResult<SubcontractorComplianceReport>> {
   const query = contractId
     ? `?contractId=${encodeURIComponent(contractId)}`
@@ -4152,16 +4159,19 @@ export async function generateSubcontractorComplianceReport(
   return postJsonResult<SubcontractorComplianceReport>(
     `/api/reports/subcontractor-compliance${query}`,
     { classification: { classification } },
+    { "Idempotency-Key": idempotencyKey },
   );
 }
 
 export async function generateEvidencePackage(
   request: EvidencePackageGenerateRequest,
   classification: string,
+  idempotencyKey: string,
 ): Promise<ApiMutationResult<EvidencePackageReport>> {
   return postJsonResult<EvidencePackageReport>(
     "/api/reports/evidence-packages",
     { ...request, classification: { classification } },
+    { "Idempotency-Key": idempotencyKey },
   );
 }
 
@@ -4854,7 +4864,7 @@ function getDevelopmentHeaders(): HeadersInit | undefined {
     : undefined;
 }
 
-async function getApiHeaders(): Promise<HeadersInit | undefined> {
+export async function getApiHeaders(): Promise<HeadersInit | undefined> {
   const headers = getDevelopmentHeaders();
   if (headers) {
     return headers;

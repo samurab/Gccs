@@ -4,14 +4,22 @@ namespace Gccs.Api.Security;
 
 public sealed class HttpAuditRequestMetadata(IHttpContextAccessor httpContextAccessor) : IAuditRequestMetadata
 {
-    public string IpAddress =>
-        httpContextAccessor.HttpContext is { } httpContext
-            ? httpContext.Request.Headers["X-Forwarded-For"].FirstOrDefault()?.Split(',')[0].Trim() ??
-              httpContext.Connection.RemoteIpAddress?.ToString() ??
-              string.Empty
-            : string.Empty;
+    public string IpAddress
+    {
+        get
+        {
+            if (httpContextAccessor.HttpContext is not { } context) return string.Empty;
+            var peer = context.Connection.RemoteIpAddress?.ToString() ?? string.Empty;
+            return ApiRequestDiagnostics.IsExternalReference(context)
+                ? peer
+                : context.Request.Headers["X-Forwarded-For"].FirstOrDefault()?.Split(',')[0].Trim() ?? peer;
+        }
+    }
 
-    public string UserAgent => httpContextAccessor.HttpContext?.Request.Headers.UserAgent.ToString() ?? string.Empty;
+    public string UserAgent =>
+        httpContextAccessor.HttpContext is { } context && !ApiRequestDiagnostics.IsExternalReference(context)
+            ? context.Request.Headers.UserAgent.ToString()
+            : string.Empty;
 
     public string CorrelationId =>
         httpContextAccessor.HttpContext is { } httpContext

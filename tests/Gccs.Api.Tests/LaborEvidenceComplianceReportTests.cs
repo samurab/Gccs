@@ -115,7 +115,7 @@ public sealed class LaborEvidenceComplianceReportTests
 
         public Task<LaborComplianceReportDto?> GenerateAsync(LaborComplianceReportRequest request, Guid actorUserId,
             bool includeSensitiveEmployeeData, ContentClassificationRequest classification,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default, Gccs.Application.Reports.ReportRequestIdentity? identity = null)
         {
             LastIncludeSensitiveEmployeeData = includeSensitiveEmployeeData;
             var generatedAt = DateTimeOffset.UtcNow;

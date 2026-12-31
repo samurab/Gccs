@@ -251,6 +251,7 @@ export function storeAccessToken(accessToken: string) {
 }
 
 export function clearStoredAccessToken() {
+  window.dispatchEvent(new Event("fedril:identity-changing"));
   window.localStorage.removeItem(accessTokenStorageKey);
   window.sessionStorage.removeItem(accessTokenStorageKey);
   window.localStorage.removeItem(legacyAccessTokenStorageKey);

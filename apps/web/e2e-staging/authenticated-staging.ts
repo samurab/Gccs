@@ -74,9 +74,10 @@ export async function authenticatedApiRequest(
   apiOrigin: string,
   method: "GET" | "POST",
   path: string,
-  body?: unknown
+  body?: unknown,
+  idempotencyKey?: string
 ) {
-  return page.evaluate(async ({ target, requestMethod, payload }) => {
+  return page.evaluate(async ({ target, requestMethod, payload, key }) => {
     const token = window.localStorage.getItem("access_token") ?? window.sessionStorage.getItem("access_token");
     if (!token) throw new Error("Authenticated access token is unavailable in the browser session.");
     const tenantId = window.localStorage.getItem("gccs.selectedTenantId");
@@ -85,12 +86,13 @@ export async function authenticatedApiRequest(
       headers: {
         Authorization: `Bearer ${token}`,
         ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(key ? { "Idempotency-Key": key } : {}),
         ...(tenantId ? { "X-Gccs-Tenant": tenantId } : {})
       },
       ...(payload === undefined ? {} : { body: JSON.stringify(payload) })
     });
     return { status: response.status, body: await response.text() };
-  }, { target: new URL(path, apiOrigin).toString(), requestMethod: method, payload: body });
+  }, { target: new URL(path, apiOrigin).toString(), requestMethod: method, payload: body, key: idempotencyKey });
 }
 
 export async function authenticatedCollectionIds(page: Page, apiOrigin: string, path: string) {

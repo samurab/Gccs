@@ -16,7 +16,7 @@ public sealed class ComplianceStatusReportService(
     public Task<ComplianceStatusReportDto> GenerateAsync(
         Guid actorUserId,
         CancellationToken cancellationToken = default, ContentClassificationRequest? classification = null,
-        Guid? aiOutputId = null) =>
+        Guid? aiOutputId = null, string? idempotencyKey = null) =>
         transaction.ExecuteAsync(async transactionCancellationToken =>
     {
         await ClassifiedWorkflowValidation.ConfirmAsync(classificationPolicy, classification, TenantDataHandlingWorkflow.Report, actorUserId, transactionCancellationToken);
@@ -25,7 +25,10 @@ public sealed class ComplianceStatusReportService(
             actorUserId,
             transactionCancellationToken);
 
-        var report = await repository.GenerateComplianceStatusReportAsync(actorUserId, transactionCancellationToken, classification);
+        var identity = ReportRequestIdentity.From(idempotencyKey, new { actorUserId, classification, aiOutputId });
+        var report = await repository.GenerateComplianceStatusReportAsync(actorUserId, transactionCancellationToken, classification, identity);
+        if (report.IsReplay) return report;
+
         await auditEventWriter.WriteAsync(
             report.TenantId,
             actorUserId,

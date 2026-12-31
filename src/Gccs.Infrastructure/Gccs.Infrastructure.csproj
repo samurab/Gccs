@@ -18,6 +18,8 @@
     <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.4" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.2" />
     <PackageReference Include="PDFsharp-MigraDoc" Version="6.2.4" />
+    <!-- Keep PDFsharp's transitive CMS dependency aligned with the serviced .NET 10 runtime. -->
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
   </ItemGroup>
 
   <PropertyGroup>

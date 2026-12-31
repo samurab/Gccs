@@ -34,6 +34,24 @@ public sealed class SprsReadinessReportService(
         var requestFingerprint = ComputeRequestFingerprint(assessmentId, normalizedRequest);
         return transaction.ExecuteAsync(async transactionCancellationToken =>
         {
+            var classification = normalizedRequest.Classification ??
+                throw new ContentClassificationValidationException("Explicit report classification is required.");
+            await RejectExplicitRestrictedMarkingsAsync(
+                normalizedRequest.ReviewerNotes,
+                classification,
+                actorUserId,
+                transactionCancellationToken);
+            await ClassifiedWorkflowValidation.ConfirmAsync(
+                classificationPolicy,
+                classification,
+                TenantDataHandlingWorkflow.Report,
+                actorUserId,
+                transactionCancellationToken);
+            await dataHandlingModePolicy.EnsureAllowedAsync(
+                new TenantDataHandlingModePolicyRequest(TenantDataHandlingWorkflow.Report, ContainsRealCui: false),
+                actorUserId,
+                transactionCancellationToken);
+
             await reportRepository.AcquireSprsReadinessIdempotencyLockAsync(
                 normalizedIdempotencyKey,
                 transactionCancellationToken);
@@ -42,7 +60,8 @@ public sealed class SprsReadinessReportService(
                 transactionCancellationToken);
             if (existing is not null)
             {
-                if (!string.Equals(existing.RequestFingerprint, requestFingerprint, StringComparison.Ordinal))
+                if (existing.Report.GeneratedByUserId != actorUserId ||
+                    !string.Equals(existing.RequestFingerprint, requestFingerprint, StringComparison.Ordinal))
                 {
                     await auditEventWriter.WriteAsync(
                         existing.Report.TenantId,
@@ -64,24 +83,6 @@ public sealed class SprsReadinessReportService(
 
                 return existing.Report;
             }
-
-            var classification = normalizedRequest.Classification ??
-                throw new ContentClassificationValidationException("Explicit report classification is required.");
-            await RejectExplicitRestrictedMarkingsAsync(
-                normalizedRequest.ReviewerNotes,
-                classification,
-                actorUserId,
-                transactionCancellationToken);
-            await ClassifiedWorkflowValidation.ConfirmAsync(
-                classificationPolicy,
-                classification,
-                TenantDataHandlingWorkflow.Report,
-                actorUserId,
-                transactionCancellationToken);
-            await dataHandlingModePolicy.EnsureAllowedAsync(
-                new TenantDataHandlingModePolicyRequest(TenantDataHandlingWorkflow.Report, ContainsRealCui: false),
-                actorUserId,
-                transactionCancellationToken);
 
             var assessment = await assessmentRepository.FindCurrentTenantAsync(assessmentId, transactionCancellationToken);
             if (assessment is null)

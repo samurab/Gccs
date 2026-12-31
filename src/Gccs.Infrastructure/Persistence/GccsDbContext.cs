@@ -267,6 +267,7 @@ public sealed class GccsDbContext(DbContextOptions<GccsDbContext> options) : DbC
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("gccs");
+        modelBuilder.ApplyConfiguration(new ExternalReferenceConfiguration());
         ConfigureSsp(modelBuilder);
         foreach (var type in new[] { typeof(EvidenceItemEntity), typeof(EvidenceFileVersionEntity), typeof(ContractDocumentEntity), typeof(GeneratedPolicyEntity),
             typeof(ExtractionJobEntity), typeof(ClassifiedNoteEntity), typeof(ReportEntity), typeof(ReportClassificationEntity) })
@@ -1122,6 +1123,19 @@ public sealed class GccsDbContext(DbContextOptions<GccsDbContext> options) : DbC
             entity.HasIndex(x => new { x.TenantId, x.UserId }).IsUnique();
             entity.Property(x => x.RoleName).HasMaxLength(120).IsRequired();
             ConfigureAuditColumns(entity);
+        });
+
+        modelBuilder.Entity<EvidenceNotice>(entity =>
+        {
+            entity.ToTable("evidence_notices");
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => new { x.TenantId, x.PolicySequence, x.EventId, x.Kind, x.MembershipId }).IsUnique();
+            entity.HasIndex(x => new { x.TenantId, x.ClosedAt, x.EmailState });
+            entity.Property(x => x.Kind).HasMaxLength(32);
+            entity.Property(x => x.EmailState).HasMaxLength(24).IsConcurrencyToken();
+            entity.HasOne<TenantMembershipEntity>().WithMany()
+                .HasForeignKey(x => new { x.TenantId, x.MembershipId })
+                .HasPrincipalKey(x => new { x.TenantId, x.Id }).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<NotificationDeliveryEntity>(entity =>

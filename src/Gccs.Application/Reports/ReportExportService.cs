@@ -49,8 +49,13 @@ public sealed class ReportExportService(
             return result.Export;
         }, cancellationToken);
 
-    public Task<ReportExportDto?> GetAsync(Guid exportId, CancellationToken cancellationToken = default) =>
-        exports.GetAsync(exportId, cancellationToken);
+    public async Task<ReportExportDto?> GetAsync(Guid exportId, CancellationToken cancellationToken = default)
+    {
+        var export = await exports.GetAsync(exportId, cancellationToken);
+        if (export is null || await reports.GetReportArtifactAsync(export.ReportId, cancellationToken) is null)
+            return null;
+        return export;
+    }
 
     public async Task<ObjectStorageReadResult?> OpenContentAsync(
         Guid exportId,

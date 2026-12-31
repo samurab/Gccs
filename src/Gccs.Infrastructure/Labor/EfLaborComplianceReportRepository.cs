@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Gccs.Application.Labor;
+using Gccs.Application.Reports;
+using Gccs.Infrastructure.Reports;
 using Gccs.Application.Common;
 using Gccs.Application.Security;
 using Gccs.Domain.Evidence;
@@ -13,7 +15,8 @@ namespace Gccs.Infrastructure.Labor;
 
 public sealed class EfLaborComplianceReportRepository(
     GccsDbContext db,
-    ICurrentTenantContext tenantContext) : ILaborComplianceReportRepository
+    ICurrentTenantContext tenantContext,
+    EfReportRepository reports) : ILaborComplianceReportRepository
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -114,8 +117,20 @@ public sealed class EfLaborComplianceReportRepository(
         Guid actorUserId,
         bool includeSensitiveEmployeeData,
         ContentClassificationRequest classification,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ReportRequestIdentity? identity = null)
     {
+        var existing = await reports.FindReplayAsync(ReportType.LaborCompliance, actorUserId, identity, cancellationToken);
+        if (existing is not null)
+        {
+            var stored = JsonSerializer.Deserialize<LaborComplianceSnapshotDto>(existing.SnapshotJson, JsonOptions)
+                ?? throw new InvalidOperationException("The stored labor report snapshot is invalid.");
+            return new LaborComplianceReportDto(existing.Id, existing.TenantId, existing.Type, existing.Status,
+                existing.Title, existing.GeneratedAt, existing.GeneratedByUserId, stored,
+                ClassificationMetadata.Read(existing.CurrentClassification ?? (IClassifiedContentEntity)existing))
+                { IsReplay = true };
+        }
+
         var filters = request.Filters ?? new LaborDashboardQuery(ContractId: request.ContractId);
         if (!filters.ContractId.HasValue && request.ContractId.HasValue) filters = filters with { ContractId = request.ContractId };
         var dashboard = await GetDashboardAsync(filters, includeSensitiveEmployeeData, cancellationToken);
@@ -136,6 +151,7 @@ public sealed class EfLaborComplianceReportRepository(
         var entity = new ReportEntity
         {
             Id = Guid.NewGuid(), TenantId = tenantContext.TenantId, Type = ReportType.LaborCompliance,
+            IdempotencyKey = identity?.Key, RequestFingerprint = identity?.Fingerprint,
             Title = filters.ContractId.HasValue ? "Labor compliance report - contract" : "Labor compliance report",
             Status = ReportStatus.Complete, GeneratedAt = generatedAt, GeneratedByUserId = actorUserId,
             SnapshotJson = JsonSerializer.Serialize(snapshot, JsonOptions), ExportHtml = string.Empty,

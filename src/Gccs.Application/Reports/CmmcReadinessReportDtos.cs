@@ -4,6 +4,11 @@ using Gccs.Domain.Reports;
 
 namespace Gccs.Application.Reports;
 
+public sealed record CmmcReportRequestIdentity(string Key, string Fingerprint);
+
+public sealed class CmmcReportConflictException() : InvalidOperationException(
+    "The idempotency key was already used for a different CMMC readiness request.");
+
 public sealed record CmmcReadinessReportDto(
     Guid Id,
     Guid TenantId,
@@ -13,9 +18,11 @@ public sealed record CmmcReadinessReportDto(
     DateTimeOffset GeneratedAt,
     Guid GeneratedByUserId,
     CmmcReadinessSnapshotDto Snapshot,
-    string ExportHtml)
+    string ExportHtml) : IReplayableReport
 {
     public Gccs.Application.Common.ContentClassificationDto? Classification { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsReplay { get; init; }
     public string Disclaimer => ReportArtifactLanguage.WorkflowGuidanceDisclaimer;
 }
 

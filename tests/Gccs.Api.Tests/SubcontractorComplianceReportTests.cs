@@ -109,6 +109,91 @@ public sealed class SubcontractorComplianceReportTests : IClassFixture<WebApplic
             audit.MetadataJson.Contains("SubcontractorCompliance", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("contract")]
+    [InlineData("package-contract")]
+    [InlineData("package-subcontractor")]
+    [InlineData("empty")]
+    [InlineData("null")]
+    public async Task Invalid_report_scope_is_rejected_without_writes(string kind)
+    {
+        var ids = StoryIds.ForCase(kind);
+        await using var factory = CreateFactory($"report-scope-{kind}", db => SeedScenario(db, ids));
+        using var client = factory.CreateClient();
+        foreach (var foreign in new[] { true, false })
+        {
+            var contractId = foreign ? ids.OtherTenantContractId : Guid.NewGuid();
+            var supplierId = foreign ? ids.OtherTenantSubcontractorId : Guid.NewGuid();
+            var path = kind == "contract"
+                ? $"/api/reports/subcontractor-compliance?contractId={contractId}"
+                : "/api/reports/evidence-packages";
+            object? body = kind switch
+            {
+                "package-contract" => new { contractIds = new[] { ids.ContractId, contractId } },
+                "package-subcontractor" => new { subcontractorIds = new[] { supplierId } },
+                "empty" => new { controlIds = new[] { " " }, contractIds = new[] { Guid.Empty } },
+                "null" => new { contractIds = (Guid[]?)null },
+                _ => null
+            };
+            using var request = CreateRequest(HttpMethod.Post, path, body, ids.TenantId, Permission.ManageReports);
+            using var response = await client.SendAsync(request);
+            Assert.Equal(kind is "empty" or "null" ? HttpStatusCode.BadRequest : HttpStatusCode.NotFound, response.StatusCode);
+        }
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        Assert.False(await db.Reports.AnyAsync());
+        Assert.False(await db.AuditLogEntries.AnyAsync(x => x.EntityType == "Report"));
+    }
+
+    [Theory]
+    [InlineData("", Permission.ViewReports)]
+    [InlineData("/archive", Permission.ArchiveReports)]
+    [InlineData("/restore", Permission.ArchiveReports)]
+    [InlineData("/exports/pdf", Permission.ExportReports)]
+    [InlineData("status", Permission.ExportReports)]
+    [InlineData("content", Permission.ExportReports)]
+    public async Task Sensitive_labor_snapshot_requires_current_permission(string suffix, Permission permission)
+    {
+        var ids = StoryIds.ForCase(suffix);
+        var reportId = Guid.NewGuid();
+        var exportId = Guid.NewGuid();
+        var readExport = suffix is "status" or "content";
+        var status = suffix == "/restore" ? ReportStatus.Archived : ReportStatus.Complete;
+        await using var factory = CreateFactory($"sensitive-{reportId}", db =>
+        {
+            SeedScenario(db, ids);
+            if (readExport)
+                db.ReportExports.Add(new ReportExportEntity
+                {
+                    Id = exportId, TenantId = ids.TenantId, ReportId = reportId, Status = ReportExportStatus.Ready
+                });
+            db.Reports.Add(new ReportEntity
+            {
+                Id = reportId, TenantId = ids.TenantId, Type = ReportType.LaborCompliance, Status = status,
+                SnapshotJson = """{"includesSensitiveEmployeeData":true,"assignments":[{"employeeName":"Synthetic Person"}]}"""
+            });
+        });
+        using var client = factory.CreateClient();
+        var path = readExport ? $"/api/report-exports/{exportId}" + (suffix == "content" ? "/content" : "")
+            : $"/api/reports/{reportId}{suffix}";
+        using var request = CreateRequest(suffix == "" || readExport ? HttpMethod.Get : HttpMethod.Post,
+            path, new { reason = "Synthetic lifecycle test" }, ids.TenantId, permission);
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.DoesNotContain("Synthetic Person", await response.Content.ReadAsStringAsync());
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GccsDbContext>();
+        Assert.Equal(status, (await db.Reports.SingleAsync()).Status);
+        Assert.Equal(readExport ? 1 : 0, await db.ReportExports.CountAsync());
+        Assert.False(await db.AuditLogEntries.AnyAsync(x => x.EntityType == "Report" || x.EntityType == "ReportExport"));
+        using var allowed = CreateRequest<object?>(HttpMethod.Get, $"/api/reports/{reportId}", null, ids.TenantId, Permission.ViewReports);
+        allowed.Headers.Remove("X-Gccs-Dev-Permissions");
+        allowed.Headers.Add("X-Gccs-Dev-Permissions", "ViewReports,ViewSensitiveEmployeeData");
+        using var detail = await client.SendAsync(allowed);
+        Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+        Assert.Contains("Synthetic Person", await detail.Content.ReadAsStringAsync());
+    }
+
     private static async Task<SubcontractorComplianceReportDto> GenerateReportAsync(HttpClient client, Guid tenantId, Guid contractId)
     {
         using var request = CreateRequest<object?>(HttpMethod.Post, $"/api/reports/subcontractor-compliance?contractId={contractId}", null, tenantId, Permission.ManageReports);
@@ -128,6 +213,7 @@ public sealed class SubcontractorComplianceReportTests : IClassFixture<WebApplic
             {
                 services.AddAcknowledgedNoticeFixture();
                 services.AddDbContext<GccsDbContext>(options => options.UseInMemoryDatabase(databaseName));
+                services.AddScoped<IReportExportRepository, EfReportExportRepository>();
                 services.AddScoped<SubcontractorComplianceReportService>();
                 services.AddScoped<IReportRepository, EfReportRepository>();
                 services.AddScoped<IAuditEventWriter, EfAuditEventWriter>();

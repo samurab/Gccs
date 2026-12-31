@@ -54,6 +54,16 @@ public sealed class AzureCommunicationAssignmentEmailSender : IAssignmentEmailSe
     {
         var recipientName = WebUtility.HtmlEncode(message.RecipientDisplayName);
         var assignmentUrl = WebUtility.HtmlEncode(message.AssignmentUrl);
+        if (message.Renewal is { } renewal)
+        {
+            var text = renewal.Text;
+            const string instruction = "Sign in to FeDril and open Settings to review customer-held evidence administration. Do not reply with evidence or CUI.";
+            return new EmailContent("FeDril | " + text)
+            {
+                PlainText = $"{text}\n{instruction}\n{message.AssignmentUrl}",
+                Html = $"<p>{WebUtility.HtmlEncode(text)}</p><p>{instruction}</p><a href=\"{assignmentUrl}\">Open FeDril settings</a>"
+            };
+        }
         var html = $"""
             <html><body>
             <p>Hello {recipientName},</p>

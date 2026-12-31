@@ -157,6 +157,8 @@ jobs:
             --startup-project apps/api/Gccs.Api.csproj \
             --context GccsDbContext \
             --output "$RUNNER_TEMP/gccs-staging-migrations.sql"
+          # Include the reviewed protections in the same artifact applied here and promoted unchanged.
+          cat infra/database/customer-held-reference-protections.sql >> "$RUNNER_TEMP/gccs-staging-migrations.sql"
 
       - name: Generate release SBOM
         uses: anchore/sbom-action@v0

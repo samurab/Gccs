@@ -24,6 +24,138 @@ namespace Gccs.Infrastructure.Persistence.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Gccs.Application.Evidence.ExternalReferenceRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int>("AcceptedRequirements")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("accepted_requirements");
+
+                    b.Property<int>("AssignedRequirements")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("assigned_requirements");
+
+                    b.Property<Guid>("Code")
+                        .HasColumnType("uuid")
+                        .HasColumnName("code");
+
+                    b.Property<Guid>("ContractClauseId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("contract_clause_id");
+
+                    b.Property<Guid>("ContractId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("contract_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<Guid>("CustodianMembershipId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("custodian_membership_id");
+
+                    b.Property<DateOnly?>("DueAt")
+                        .HasColumnType("date")
+                        .HasColumnName("due_at");
+
+                    b.Property<string>("ObligationId")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("obligation_id");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("outcome");
+
+                    b.Property<string>("PolicyBinding")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("policy_binding");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_id");
+
+                    b.Property<Guid>("ReviewerMembershipId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reviewer_membership_id");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("revision");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("state");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("ContractClauseId", "ObligationId");
+
+                    b.HasIndex("ContractId", "ContractClauseId");
+
+                    b.HasIndex("TenantId", "ContractId");
+
+                    b.HasIndex("TenantId", "CustodianMembershipId");
+
+                    b.HasIndex("TenantId", "RequestId")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId", "ReviewerMembershipId");
+
+                    b.HasIndex("TenantId", "ContractClauseId", "ObligationId");
+
+                    b.ToTable("external_references", "gccs", t =>
+                        {
+                            t.HasCheckConstraint("ck_external_reference_binding", "policy_binding ~ '^[A-F0-9]{64}$'");
+
+                            t.HasCheckConstraint("ck_external_reference_code", "code <> id AND code::text ~ '^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$'");
+
+                            t.HasCheckConstraint("ck_external_reference_outcome", "outcome IS NULL OR outcome IN ('Reviewed','NeedsAttention','UnableToReview')");
+
+                            t.HasCheckConstraint("ck_external_reference_people", "custodian_membership_id <> reviewer_membership_id");
+
+                            t.HasCheckConstraint("ck_external_reference_requirements", "assigned_requirements BETWEEN 0 AND 31 AND accepted_requirements BETWEEN 0 AND 31 AND (accepted_requirements & assigned_requirements) = accepted_requirements AND (accepted_requirements = 0 OR (state = 'Reviewed' AND outcome IS NOT DISTINCT FROM 'Reviewed' AND due_at IS NOT NULL)) AND (assigned_requirements = 0 OR state <> 'Reviewed' OR accepted_requirements <> 0)");
+
+                            t.HasCheckConstraint("ck_external_reference_revision", "revision > 0");
+
+                            t.HasCheckConstraint("ck_external_reference_state", "state IN ('PendingMapping','MappingConfirmed','Reviewed','NeedsAttention','UnableToReview','Retired')");
+                        });
+                });
+
             modelBuilder.Entity("Gccs.Infrastructure.Persistence.Models.AcceptedSecurityRiskRecordEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -4312,6 +4444,70 @@ namespace Gccs.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("CK_evidence_items_effective_expiration_range", "effective_at IS NULL OR expires_at IS NULL OR expires_at >= effective_at");
                         });
+                });
+
+            modelBuilder.Entity("Gccs.Infrastructure.Persistence.Models.EvidenceNotice", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("closed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTimeOffset?>("Deadline")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deadline");
+
+                    b.Property<string>("EmailState")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("email_state");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("event_id");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("kind");
+
+                    b.Property<Guid>("MembershipId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("membership_id");
+
+                    b.Property<long>("PolicySequence")
+                        .HasColumnType("bigint")
+                        .HasColumnName("policy_sequence");
+
+                    b.Property<DateTimeOffset?>("ReadAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("read_at");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "MembershipId");
+
+                    b.HasIndex("TenantId", "ClosedAt", "EmailState");
+
+                    b.HasIndex("TenantId", "PolicySequence", "EventId", "Kind", "MembershipId")
+                        .IsUnique();
+
+                    b.ToTable("evidence_notices", "gccs");
                 });
 
             modelBuilder.Entity("Gccs.Infrastructure.Persistence.Models.EvidenceObligationEntity", b =>
@@ -12446,6 +12642,49 @@ namespace Gccs.Infrastructure.Persistence.Migrations
                     b.ToTable("wage_determinations", "gccs");
                 });
 
+            modelBuilder.Entity("Gccs.Application.Evidence.ExternalReferenceRecord", b =>
+                {
+                    b.HasOne("Gccs.Infrastructure.Persistence.Models.TenantEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Gccs.Infrastructure.Persistence.Models.ContractClauseObligationEntity", null)
+                        .WithMany()
+                        .HasForeignKey("ContractClauseId", "ObligationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Gccs.Infrastructure.Persistence.Models.ContractClauseEntity", null)
+                        .WithMany()
+                        .HasForeignKey("ContractId", "ContractClauseId")
+                        .HasPrincipalKey("ContractId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Gccs.Infrastructure.Persistence.Models.ContractEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "ContractId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Gccs.Infrastructure.Persistence.Models.TenantMembershipEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "CustodianMembershipId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Gccs.Infrastructure.Persistence.Models.TenantMembershipEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "ReviewerMembershipId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Gccs.Infrastructure.Persistence.Models.AcceptedSecurityRiskRecordEntity", b =>
                 {
                     b.HasOne("Gccs.Infrastructure.Persistence.Models.SecurityReviewFindingRecordEntity", "Finding")
@@ -13190,6 +13429,22 @@ namespace Gccs.Infrastructure.Persistence.Migrations
                     b.HasOne("Gccs.Infrastructure.Persistence.Models.TenantEntity", null)
                         .WithMany()
                         .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Gccs.Infrastructure.Persistence.Models.EvidenceNotice", b =>
+                {
+                    b.HasOne("Gccs.Infrastructure.Persistence.Models.TenantEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Gccs.Infrastructure.Persistence.Models.TenantMembershipEntity", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "MembershipId")
+                        .HasPrincipalKey("TenantId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

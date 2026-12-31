@@ -146,8 +146,6 @@ public static class DependencyInjection
             provider.GetRequiredService<GccsDbContext>(), provider.GetRequiredService<ICurrentTenantContext>()));
         services.AddScoped<ILaborClassificationRepository>(provider => new EfLaborClassificationRepository(
             provider.GetRequiredService<GccsDbContext>(), provider.GetRequiredService<ICurrentTenantContext>()));
-        services.AddScoped<ILaborComplianceReportRepository>(provider => new EfLaborComplianceReportRepository(
-            provider.GetRequiredService<GccsDbContext>(), provider.GetRequiredService<ICurrentTenantContext>()));
         services.AddSingleton<IAiRetrievalSourceRepository, InMemoryAiRetrievalSourceRepository>();
         services.AddSingleton<IGuardedAssistantRepository, InMemoryGuardedAssistantRepository>();
         services.AddSingleton<IExternalPortalAccessRepository, InMemoryExternalPortalAccessRepository>();
@@ -398,6 +396,21 @@ public static class DependencyInjection
             services.AddScoped<IClassifiedNoteRepository, EfClassifiedNoteRepository>();
             services.AddDbContext<GccsDbContext>(options =>
                 options.UseGccsPostgres(connectionString));
+            services.AddScoped<IExternalReferenceRepository, EfExternalReferenceRepository>();
+            services.AddScoped<IExternalReferencePolicy, ExternalReferencePolicyReader>();
+            services.AddScoped<ExternalReferenceService>();
+            if (configuration is not null && ReadBool(configuration, "EvidenceAdministration:Enabled", false))
+            {
+                services.AddScoped<IEvidenceAdministrationStore, EfEvidenceAdministrationStore>();
+                services.AddScoped<EvidenceAdministration>();
+                if (ReadBool(configuration, "EvidenceAdministration:NotificationsEnabled", false))
+                {
+                    if (ReadBool(configuration, "EvidenceAdministration:PortalConfigurationEnabled", false))
+                        services.AddSingleton<PortalConfigurationEnabled>();
+                    services.AddScoped<IEvidenceRenewalNotifications, EfEvidenceRenewalNotifications>();
+                    services.AddScoped<IEvidenceRenewalProcessor, EfEvidenceRenewalNotifications>();
+                }
+            }
             services.AddScoped<IExternalPortalAccessRepository, EfExternalPortalAccessRepository>();
             services.AddScoped<IExternalPortalScopeValidator, EfExternalPortalScopeValidator>();
             services.AddScoped<IPortalPackageRepository, EfPortalPackageRepository>();
@@ -436,7 +449,9 @@ public static class DependencyInjection
             services.AddScoped<IDemoAppointmentRepository, EfDemoAppointmentRepository>();
             services.AddScoped<IDemoFollowUpRepository, EfDemoFollowUpRepository>();
             services.AddScoped<DemoRequestDeliveryService>();
-            services.AddScoped<IReportRepository, EfReportRepository>();
+            services.AddScoped<EfReportRepository>();
+            services.AddScoped<IReportRepository>(provider => provider.GetRequiredService<EfReportRepository>());
+            services.AddScoped<ILaborComplianceReportRepository, EfLaborComplianceReportRepository>();
             services.AddScoped<IReportExportRepository, EfReportExportRepository>();
             services.AddScoped<ISimpleReportExportRepository, EfSimpleReportExportRepository>();
             services.AddScoped<IContractObligationMatrixRepository, EfContractObligationMatrixRepository>();

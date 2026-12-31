@@ -165,6 +165,11 @@ if (builder.Environment.IsDevelopment() &&
 {
     builder.Services.AddGccsDevelopmentTestingInfrastructure(builder.Configuration);
 }
+if (builder.Configuration.GetValue<bool>("EvidenceAdministration:Enabled") &&
+    builder.Configuration.GetValue<bool>("EvidenceAdministration:NotificationsEnabled") &&
+    !string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("GccsDatabase")))
+    builder.Services.AddHostedService<EvidenceRenewalWorker>();
+
 if (invitationDeliveryEnabled)
 {
     builder.Services.AddHostedService<InvitationDeliveryWorker>();
@@ -937,6 +942,7 @@ api.MapPortalPackageLifecycleEndpoints();
 api.MapExternalPortalAccessEndpoints();
 api.MapApprovedPackagePortalReviewEndpoints();
 api.MapPortalReviewPackagePreparationEndpoints();
+api.MapExternalReferenceEndpoints();
 
 api.MapPost("/assistant/questions", async (
     AssistantQuestionApiRequest request,
@@ -1347,11 +1353,16 @@ api.MapPost("/notifications/due-date-reminders", async (
 .RequirePermission(Permission.ManageTasks)
 .WithName("RunDueDateReminders");
 
+static bool CanReceiveRenewals(ClaimsPrincipal user) =>
+    new[] { Permission.ManageUsers, Permission.ViewContracts, Permission.ViewEvidence, Permission.ViewObligations }
+        .All(permission => user.HasClaim(ApiSecurityExtensions.PermissionClaimType, permission.ToString()));
+
 api.MapGet("/notifications", async (
     [FromServices] AssignmentNotificationService service,
     ITenantContext tenantContext,
+    HttpContext httpContext,
     CancellationToken cancellationToken) =>
-    Results.Ok(await service.ListCurrentUserAsync(tenantContext.TenantId, tenantContext.UserId, cancellationToken)))
+    Results.Ok(await service.ListCurrentUserAsync(tenantContext.TenantId, tenantContext.UserId, cancellationToken, CanReceiveRenewals(httpContext.User))))
 .WithName("ListNotifications");
 
 api.MapPost("/notifications/{notificationId:guid}/read", async (
@@ -1361,7 +1372,7 @@ api.MapPost("/notifications/{notificationId:guid}/read", async (
     HttpContext httpContext,
     CancellationToken cancellationToken) =>
 {
-    var item = await service.MarkReadAsync(tenantContext.TenantId, tenantContext.UserId, notificationId, cancellationToken);
+    var item = await service.MarkReadAsync(tenantContext.TenantId, tenantContext.UserId, notificationId, cancellationToken, CanReceiveRenewals(httpContext.User));
     return item is null
         ? ApiProblemDetails.Create(
             httpContext,
@@ -4050,7 +4061,10 @@ api.MapPost("/reports/evidence-packages", async (
 {
     if (request.Classification is null)
         throw new ContentClassificationValidationException("Explicit report classification is required.");
-    if ((request.ObligationIds.Count + request.ContractIds.Count + request.ControlIds.Count + request.SubcontractorIds.Count) == 0)
+    if (request.ObligationIds is null || request.ContractIds is null ||
+        request.ControlIds is null || request.SubcontractorIds is null ||
+        (request.ObligationIds.All(string.IsNullOrWhiteSpace) && request.ContractIds.All(id => id == Guid.Empty) &&
+         request.ControlIds.All(string.IsNullOrWhiteSpace) && request.SubcontractorIds.All(id => id == Guid.Empty)))
     {
         return Results.ValidationProblem(new Dictionary<string, string[]>
         {
@@ -4069,12 +4083,9 @@ api.MapPost("/reports/evidence-packages", async (
             "forbidden");
     }
 
-    var report = await service.GenerateAsync(
-        request,
-        tenantContext.UserId,
-        request.IncludeDraftOrRejectedEvidence,
-        cancellationToken, request.Classification);
-    return Results.Created($"/api/reports/evidence-packages/{report.Id}", report);
+    return await ReportGeneration.RunAsync(httpContext, key => service.GenerateAsync(
+        request, tenantContext.UserId, request.IncludeDraftOrRejectedEvidence,
+        cancellationToken, request.Classification, key), "/api/reports/evidence-packages");
 })
 .RequirePermission(Permission.ManageReports)
 .WithName("GenerateEvidencePackage");
@@ -4102,10 +4113,11 @@ api.MapPost("/reports/compliance-status", async (
     ClassifiedWorkflowRequest request,
     ComplianceStatusReportService service,
     ITenantContext tenantContext,
+    HttpContext httpContext,
     CancellationToken cancellationToken) =>
 {
-    var report = await service.GenerateAsync(tenantContext.UserId, cancellationToken, request.Classification, request.AiOutputId);
-    return Results.Created($"/api/reports/{report.Id}", report);
+    return await ReportGeneration.RunAsync(httpContext, key => service.GenerateAsync(
+        tenantContext.UserId, cancellationToken, request.Classification, request.AiOutputId, key));
 })
 .RequirePermission(Permission.ManageReports)
 .WithName("GenerateComplianceStatusReport");
@@ -4119,16 +4131,10 @@ api.MapPost("/reports/cmmc-readiness", async (
     CancellationToken cancellationToken) =>
 {
     var includeEvidenceLinks = httpContext.User.HasClaim(ApiSecurityExtensions.PermissionClaimType, Permission.ViewEvidence.ToString());
-    var report = await service.GenerateAsync(assessmentId, tenantContext.UserId, includeEvidenceLinks, cancellationToken,
-        request.Classification, request.AiOutputId);
-    return report is null
-        ? ApiProblemDetails.Create(
-            httpContext,
-            "Resource not found",
-            $"CMMC assessment '{assessmentId}' was not found.",
-            StatusCodes.Status404NotFound,
-            "resource_not_found")
-        : Results.Created($"/api/reports/{report.Id}", report);
+    return await ReportGeneration.RunAsync(httpContext, key => service.GenerateAsync(
+        assessmentId, tenantContext.UserId, includeEvidenceLinks, cancellationToken,
+        request.Classification, request.AiOutputId, key),
+        missingDetail: $"CMMC assessment '{assessmentId}' was not found.");
 })
 .RequirePermission(Permission.ManageReports)
 .WithName("GenerateCmmcReadinessReport");
@@ -4143,10 +4149,13 @@ api.MapPost("/reports/sprs-readiness", async (
 {
     try
     {
+        var keys = httpContext.Request.Headers["Idempotency-Key"];
+        if (keys.Count > 1 || keys.ToString().Contains(','))
+            throw new SprsReadinessReportException("Supply a single Idempotency-Key without commas.");
         var report = await service.GenerateAsync(
             assessmentId,
             request,
-            httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault() ?? string.Empty,
+            keys.ToString(),
             tenantContext.UserId,
             cancellationToken);
         if (report is not null)
@@ -4188,10 +4197,11 @@ api.MapPost("/reports/subcontractor-compliance", async (
     ClassifiedWorkflowRequest request,
     SubcontractorComplianceReportService service,
     ITenantContext tenantContext,
+    HttpContext httpContext,
     CancellationToken cancellationToken) =>
 {
-    var report = await service.GenerateAsync(contractId, tenantContext.UserId, cancellationToken, request.Classification, request.AiOutputId);
-    return Results.Created($"/api/reports/{report.Id}", report);
+    return await ReportGeneration.RunAsync(httpContext, key => service.GenerateAsync(
+        contractId, tenantContext.UserId, cancellationToken, request.Classification, request.AiOutputId, key));
 })
 .RequirePermission(Permission.ManageReports)
 .WithName("GenerateSubcontractorComplianceReport");
@@ -4207,11 +4217,9 @@ api.MapPost("/reports/labor-compliance", async (
     try
     {
         var includeSensitive = user.HasClaim(ApiSecurityExtensions.PermissionClaimType, Permission.ViewSensitiveEmployeeData.ToString());
-        var report = await service.GenerateAsync(request, tenantContext.UserId, includeSensitive, cancellationToken);
-        return report is null
-            ? ApiProblemDetails.Create(httpContext, "Resource not found", "The labor report scope was not found.",
-                StatusCodes.Status404NotFound, "resource_not_found")
-            : Results.Created($"/api/reports/{report.Id}", report);
+        return await ReportGeneration.RunAsync(httpContext, key => service.GenerateAsync(
+            request, tenantContext.UserId, includeSensitive, cancellationToken, key),
+            missingDetail: "The labor report scope was not found.");
     }
     catch (LaborComplianceReportException exception)
     {
