@@ -4498,6 +4498,7 @@ describe("App", () => {
       "Unclassified",
       expect.any(String)
     );
+    await waitFor(() => expect(generateSprsReadinessReportMock).toHaveBeenCalledTimes(2));
     expect(generateSprsReadinessReportMock.mock.calls[1]?.[3]).toBe(firstIdempotencyKey);
     expect(await screen.findByText("Draft SPRS readiness report generated. No score was submitted to SPRS.")).toBeInTheDocument();
     const detail = screen.getByLabelText("Generated report detail");

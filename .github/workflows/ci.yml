@@ -292,6 +292,18 @@ jobs:
       - name: Build API
         run: dotnet build apps/api/Gccs.Api.csproj --no-restore --configuration Release
 
+      - name: Verify migration history and object-write schema on isolated databases
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: gccs
+          PGPASSWORD: gccs_dev_password
+        run: |
+          dotnet tool run dotnet-ef migrations script --idempotent \
+            --project src/Gccs.Infrastructure --startup-project apps/api --context GccsDbContext \
+            --configuration Release --no-build --output "$RUNNER_TEMP/ci-ef.sql"
+          node tools/release/test-migration-drift.mjs "$RUNNER_TEMP/ci-ef.sql"
+
       - name: Apply database migrations
         run: >
           dotnet tool run dotnet-ef database update
@@ -305,7 +317,7 @@ jobs:
         run: |
           PGPASSWORD=gccs_dev_password createdb -h 127.0.0.1 -U gccs -O gccs evidence_policy_test
           dotnet test tests/Gccs.Api.Tests/Gccs.Api.Tests.csproj --no-restore \
-            --filter 'FullyQualifiedName~ExternalReference&Category=PostgresIntegration'
+            --filter '(FullyQualifiedName~ExternalReference|FullyQualifiedName~MigrationDriftGuardTests)&Category=PostgresIntegration'
 
       - name: Verify report, SPRS calculation, and audit transaction rollback
         run: >
