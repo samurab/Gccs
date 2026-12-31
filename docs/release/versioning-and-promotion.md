@@ -49,7 +49,7 @@ Before promotion, complete the [report client transition](../api/README.md#repor
 
 ## Release Procedure
 
-1. Update `release/version.json`, `package.json`, `apps/web/package.json`, the root and web versions in `package-lock.json`, `docs/api/openapi.yaml` and `Directory.Build.props` in one pull request. Append `.0` to the stable version for AssemblyVersion and FileVersion.
+1. Update `release/version.json`, `package.json`, `apps/web/package.json`, the root and web versions in `package-lock.json`, `docs/api/openapi.yaml` and `Directory.Build.props` in one pull request. Append `.0` to the stable version for AssemblyVersion and FileVersion. Keep the shared props file in its current single, unconditional property group format. The pre-install check reads literal properties and rejects ambiguous definitions. It cannot evaluate project-specific overrides, so verify the published assemblies as part of release review.
 2. Run `npm run check:release-control`, `npm run test:release-control`, the applicable web and API suites, and release-level verification.
 3. Merge the verified change to `main`.
 4. Create and push a protected candidate tag, for example:

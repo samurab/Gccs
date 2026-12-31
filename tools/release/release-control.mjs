@@ -202,13 +202,25 @@ export function validateBuildVersions(version, lock, buildProps) {
     if (actual !== version) fail(`${name} version ${actual ?? "missing"} does not match ${version}`);
   }
 
+  // This check runs before dependency installation. Accept the repository's
+  // literal property groups only, without evaluating MSBuild conditions or imports.
+  const xml = buildProps.replace(/<!--[\s\S]*?-->/g, "").trim();
+  const group = /^<Project>\s*<PropertyGroup>([\s\S]*)<\/PropertyGroup>\s*<\/Project>$/.exec(xml);
+  const fields = new Map();
+  const remaining = group?.[1].replace(/<([A-Za-z_]\w*)>([^<]*)<\/\1>/g, (_, name, value) => {
+    const key = name.toLowerCase();
+    if (fields.has(key)) fail(`Directory.Build.props contains duplicate ${name}`);
+    fields.set(key, value.trim());
+    return "";
+  });
+  if (remaining?.trim() !== "") fail("Directory.Build.props must use one unconditional group of literal properties");
+
   for (const [field, expected] of [
     ["Version", version],
     ["AssemblyVersion", `${version}.0`],
     ["FileVersion", `${version}.0`]
   ]) {
-    const values = [...buildProps.matchAll(new RegExp(`<${field}>([^<]+)</${field}>`, "g"))];
-    if (values.length !== 1 || values[0][1] !== expected) {
+    if (fields.get(field.toLowerCase()) !== expected) {
       fail(`Directory.Build.props must contain exactly one ${field} equal to ${expected}`);
     }
   }

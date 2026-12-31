@@ -128,9 +128,12 @@ public sealed class CmmcReadinessReportTests : IClassFixture<WebApplicationFacto
         var query = route == "cmmc-readiness" ? $"?assessmentId={ids.AssessmentId}" : "";
         async Task<HttpResponseMessage> Send(string? key)
         {
-            using var request = CreateRequest(HttpMethod.Post, $"/api/reports/{route}{query}",
-                new { classification = new { classification = "Unclassified" }, controlIds = new[] { "AC.L1-3.1.1" }, title = "Synthetic" },
-                ids.TenantId, Permission.ManageReports, Permission.ViewEvidence);
+            using var request = route == "compliance-status"
+                ? CreateRequest<object?>(HttpMethod.Post, "/api/reports/compliance-status",
+                    null, ids.TenantId, Permission.ManageReports)
+                : CreateRequest(HttpMethod.Post, $"/api/reports/{route}{query}",
+                    new { classification = new { classification = "Unclassified" }, controlIds = new[] { "AC.L1-3.1.1" }, title = "Synthetic" },
+                    ids.TenantId, Permission.ManageReports, Permission.ViewEvidence);
             request.Headers.Remove("Idempotency-Key");
             request.Headers.Remove("X-Gccs-Dev-User");
             request.Headers.Add("X-Gccs-Dev-User", actor.ToString());
