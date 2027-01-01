@@ -82,10 +82,30 @@ public sealed class IdentityLinkTests
         Assert.Throws<InvalidOperationException>(() => invalid.Services.AddIdentityLinks(invalid.Configuration, false, invalid.Environment));
     }
 
+    [Fact]
+    public void Malformed_recovery_case_cannot_be_silently_skipped()
+    {
+        var builder = WebApplication.CreateBuilder();
+        Configure(builder, plan);
+        builder.Configuration["Authentication:IdentityLinks:0:OwnerId"] = "invalid";
+        Assert.Throws<InvalidOperationException>(() =>
+            builder.Services.AddIdentityLinks(builder.Configuration, false, builder.Environment));
+    }
+
+    [Fact]
+    public void Recovery_tokens_cannot_use_clock_skew_at_either_boundary()
+    {
+        var actor = new LinkActor(plan.CustomerDirectoryId, plan.CustomerId, Email, false,
+            now.AddMinutes(-1), now.AddMinutes(1), now);
+        Assert.False(actor.ValidAt(now.AddTicks(-1)));
+        Assert.True(actor.ValidAt(now));
+        Assert.False(actor.ValidAt(actor.Expires));
+    }
+
     private readonly SymmetricSecurityKey key = new(RandomNumberGenerator.GetBytes(32)) { KeyId = "test" };
 
     private string Token(Guid subject, bool customer = false, bool reviewer = false, string? email = Email,
-        Guid? directory = null, int age = 0, string? scope = null)
+        Guid? directory = null, int age = 0, string? scope = null, bool expired = false)
     {
         var plane = customer ? "customer" : "workforce";
         var claims = new Dictionary<string, object>
@@ -100,7 +120,7 @@ public sealed class IdentityLinkTests
         {
             Issuer = $"https://{plane}.invalid", Audience = plane, Claims = claims,
             IssuedAt = DateTime.UtcNow.AddMinutes(-age), NotBefore = DateTime.UtcNow.AddHours(-1),
-            Expires = DateTime.UtcNow.AddHours(1), SigningCredentials = new(key, SecurityAlgorithms.HmacSha256)
+            Expires = expired ? now.AddSeconds(-10).UtcDateTime : DateTime.UtcNow.AddHours(1), SigningCredentials = new(key, SecurityAlgorithms.HmacSha256)
         });
     }
 
@@ -129,7 +149,7 @@ public sealed class IdentityLinkTests
 
     private async Task RunCaseAsync(bool addSecondMembership)
     {
-        var connection = Environment.GetEnvironmentVariable("GCCS_TEST_POSTGRES_CONNECTION")!;
+        var connection = await PostgresTestDatabase.CreateIsolatedAsync();
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         Configure(builder, plan);
@@ -171,7 +191,7 @@ public sealed class IdentityLinkTests
             .RequireAuthorization();
         await using var fixture = app.Services.CreateAsyncScope();
         var db = fixture.ServiceProvider.GetRequiredService<GccsDbContext>();
-        await PostgresTestDatabase.MigrateAsync(db);
+        await db.Database.MigrateAsync();
         db.Tenants.Add(new TenantEntity { Id = plan.TenantId, Name = "Synthetic", Status = TenantStatus.Active,
             DataPosture = TenantDataPosture.NoCui, CreatedAt = now });
         db.Users.Add(new UserEntity { Id = plan.OwnerId, TenantId = plan.TenantId, Email = Email,
@@ -180,10 +200,14 @@ public sealed class IdentityLinkTests
             TenantId = plan.TenantId, RoleName = RoleCatalog.Owner, Status = MembershipStatus.Active, CreatedAt = now });
         await db.SaveChangesAsync();
         var store = fixture.ServiceProvider.GetRequiredService<IIdentityLinkStore>();
+        // EF alone creates the table. No case is eligible until the guard verifies journal protection.
+        Assert.Null(await store.EligibleMembershipAsync(plan, Email, default));
+        await MigrationDriftGuard.MigrateAsync(db);
+        Assert.Equal(membership, await store.EligibleMembershipAsync(plan, Email, default));
         var failing = new IdentityLinkService(new EfIdentityLinkStore(db, new FailAudit()),
             fixture.ServiceProvider.GetRequiredService<IApplicationTransaction>(), clock);
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => failing.ChangeAsync(plan,
-            new(plan.WorkforceDirectoryId, plan.OwnerId, Email, false, now), LinkStep.Requested, default));
+            new(plan.WorkforceDirectoryId, plan.OwnerId, Email, false, now, now.AddMinutes(5), now), LinkStep.Requested, default));
         Assert.Equal("Synthetic audit failure", failure.Message);
         Assert.Empty(await store.HistoryAsync(plan, default));
         var otherUserId = Guid.NewGuid();
@@ -222,6 +246,7 @@ public sealed class IdentityLinkTests
         Assert.Equal(HttpStatusCode.NotFound, await Send("request", Token(plan.OwnerId, age: 20)));
         Assert.Equal(HttpStatusCode.NotFound, await Send("request", owner, Guid.NewGuid()));
         Assert.Equal(HttpStatusCode.NotFound, await Send("confirm", customer));
+        Assert.Equal(HttpStatusCode.NotFound, await Send("request", Token(plan.OwnerId, age: 3, expired: true)));
         Assert.False(await events.AnyAsync());
         var race = await Task.WhenAll(Send("request", owner), Send("request", owner));
         Assert.Contains(HttpStatusCode.NoContent, race);

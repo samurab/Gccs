@@ -47,15 +47,20 @@ public sealed class EfIdentityLinkStore(GccsDbContext db, IAuditEventWriter audi
             return null;
 
         // Prevent overlapping approvals even during a rolling configuration change.
-        var collision = await db.Database.SqlQuery<bool>($"""
-            SELECT EXISTS (
+        var unavailable = await db.Database.SqlQuery<bool>($"""
+            SELECT NOT EXISTS (
+              SELECT FROM pg_catalog.pg_trigger t
+              WHERE t.tgrelid = 'gccs.identity_link_events'::regclass AND t.tgname = 'preserve_identity_link_history'
+                AND t.tgfoid = to_regprocedure('gccs.preserve_identity_link_history()')
+                AND t.tgenabled IN ('O','A') AND t.tgtype = 58 AND t.tgqual IS NULL AND t.tgattr = ''::int2vector
+            ) OR EXISTS (
               SELECT 1 FROM gccs.identity_link_events a
               WHERE a.case_id <> {plan.CaseId} AND a.step = 3
                 AND (a.owner_id IN ({plan.OwnerId}, {plan.CustomerId}) OR a.customer_id IN ({plan.OwnerId}, {plan.CustomerId}))
                 AND NOT EXISTS (SELECT 1 FROM gccs.identity_link_events r WHERE r.case_id = a.case_id AND r.step = 4)
             ) AS "Value"
             """).SingleAsync(ct);
-        return collision ? null : member.Id;
+        return unavailable ? null : member.Id;
     }
 
     public async Task AppendAsync(LinkEvent entry, Guid actorId, CancellationToken ct)

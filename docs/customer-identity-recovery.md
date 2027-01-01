@@ -11,7 +11,7 @@
 
 ## Server configuration
 
-Use an array at `Authentication:IdentityLinks`. Omit it for normal operation. Each entry needs these GUID fields from trusted records.
+Use an array at `Authentication:IdentityLinks`. Omit it for normal operation. Use consecutive array indices beginning at zero. A malformed case blocks startup so its subject reservation cannot silently disappear. Each entry needs these GUID fields from trusted records.
 
 | Field | Meaning |
 | --- | --- |
@@ -27,7 +27,7 @@ The case reserves the two subject IDs. The configured customer cannot use regula
 
 ## Synthetic exercise and decision sequence
 
-In an isolated test environment, use authenticated API clients with separate sessions. All four routes use POST with JSON body `{"caseId":"<case GUID>"}`. No client-supplied role, email or target user selects the account. Omit the tenant header for these decisions or use the exact case workspace. Use access tokens issued in the last 15 minutes. Complete confirmation and approval within 30 minutes of the request.
+In an isolated test environment, use authenticated API clients with separate sessions. All four routes use POST with JSON body `{"caseId":"<case GUID>"}`. No client-supplied role, email or target user selects the account. Omit the tenant header for these decisions or use the exact case workspace. Use access tokens issued in the last 15 minutes. Recovery enforces the token start and expiry times without a clock-skew allowance. Complete confirmation and approval within 30 minutes of the request.
 
 | Order | Caller and delegated scope | Path | Expected effect |
 | --- | --- | --- | --- |
@@ -39,6 +39,10 @@ In an isolated test environment, use authenticated API clients with separate ses
 Each accepted step returns 204 and appends a journal event and an audit event in one transaction. Authentication failure can return 401. An unavailable or out-of-sequence decision returns 404. After an uncertain response, reconcile the case history before taking further action. Repeated steps cannot append duplicate events.
 
 After step 3, obtain a customer token issued strictly after approval. Check the original workspace, existing Owner permissions and prior audit authors. Verify denial for another tenant and for invitation acceptance. Customer requests retain the original Microsoft object claim while FeDril resolves its internal user ID to the existing Owner. Ordinary membership, permission and subscription checks still apply. Changes to eligibility can block resolution. Revoke explicitly for permanent termination.
+
+## Journal protection
+
+Use the prepared release bundle or guarded application migration path. Both install and verify the statement trigger in `infra/database/identity-link-protections.sql`. A bare EF migration creates the table only. Recovery checks for the enabled protection before accepting a case or resolving linked access. A missing trigger blocks eligibility. Revocation still bypasses eligibility checks on a running instance. Investigate any unexpected change to the trigger or its function and compare the journal with retained audits before resuming recovery.
 
 ## Recovery and rollback
 

@@ -11,14 +11,18 @@ public interface IIdentityLinkStore
     Task AppendAsync(LinkEvent entry, Guid actorId, CancellationToken ct);
 }
 
-public sealed record LinkActor(Guid Directory, Guid Subject, string? Email, bool Operator, DateTimeOffset Issued);
+public sealed record LinkActor(Guid Directory, Guid Subject, string? Email, bool Operator,
+    DateTimeOffset Issued, DateTimeOffset Expires, DateTimeOffset NotBefore)
+{
+    public bool ValidAt(DateTimeOffset now) => Issued <= now && NotBefore <= now && now < Expires;
+}
 
 public sealed class IdentityLinkService(IIdentityLinkStore store, IApplicationTransaction transaction, TimeProvider clock)
 {
     public async Task<bool> ResolveAsync(IdentityLinkPlan plan, LinkActor customer, CancellationToken ct)
     {
         if (customer.Subject != plan.CustomerId || customer.Directory != plan.CustomerDirectoryId ||
-            string.IsNullOrWhiteSpace(customer.Email) || customer.Issued > clock.GetUtcNow()) return false;
+            string.IsNullOrWhiteSpace(customer.Email) || !customer.ValidAt(clock.GetUtcNow())) return false;
         var history = await store.HistoryAsync(plan, ct);
         return IdentityLink.Active(plan, history, customer.Issued)
             && await store.EligibleMembershipAsync(plan, customer.Email, ct) == history[0].MembershipId;
@@ -45,7 +49,7 @@ public sealed class IdentityLinkService(IIdentityLinkStore store, IApplicationTr
             await store.LockAsync(token);
             var history = await store.HistoryAsync(plan, token);
             var now = clock.GetUtcNow();
-            if (actor.Issued > now || actor.Issued < now - TimeSpan.FromMinutes(15)
+            if (!actor.ValidAt(now) || actor.Issued < now - TimeSpan.FromMinutes(15)
                 || !IdentityLink.CanAppend(plan, history, step, now)) return false;
 
             // Revocation must still work after a suspension, reassignment or email change.

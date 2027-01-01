@@ -33,6 +33,9 @@ public static class MigrationDriftGuard
                     string.Join(",", ids.Select(id => $"'{id}'")), StringComparison.Ordinal);
                 await VerifyAsync(database, sql, false);
                 await database.MigrateAsync();
+                using var journal = new StreamReader(typeof(MigrationDriftGuard).Assembly
+                    .GetManifestResourceStream("Gccs.IdentityLinkProtections.sql")!);
+                await database.ExecuteSqlRawAsync(await journal.ReadToEndAsync());
                 await VerifyAsync(database, sql, true);
             }
             finally

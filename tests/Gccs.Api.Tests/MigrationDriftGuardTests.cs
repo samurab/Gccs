@@ -10,20 +10,9 @@ namespace Gccs.Api.Tests;
 [Trait("Category", "PostgresIntegration")]
 public sealed class MigrationDriftGuardTests
 {
-    private static async Task<DbContextOptions<GccsDbContext>> CreateDatabaseAsync()
-    {
-        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("GCCS_TEST_POSTGRES_CONNECTION"));
-        Assert.True(settings.Host is "127.0.0.1" or "localhost" || settings.Host?.StartsWith('/') == true);
-        var database = "migration_guard_" + Guid.NewGuid().ToString("N");
-        await using (var admin = new NpgsqlConnection(settings.ConnectionString))
-        {
-            await admin.OpenAsync();
-            await using var create = new NpgsqlCommand($"CREATE DATABASE {database} TEMPLATE template0", admin);
-            await create.ExecuteNonQueryAsync();
-        }
-        settings.Database = database;
-        return new DbContextOptionsBuilder<GccsDbContext>().UseGccsPostgres(settings.ConnectionString).Options;
-    }
+    private static async Task<DbContextOptions<GccsDbContext>> CreateDatabaseAsync() =>
+        new DbContextOptionsBuilder<GccsDbContext>()
+            .UseGccsPostgres(await PostgresTestDatabase.CreateIsolatedAsync()).Options;
 
     [PostgresFact]
     public async Task Concurrent_startup_on_empty_database_serializes_migration()
@@ -33,6 +22,20 @@ public sealed class MigrationDriftGuardTests
         await using var second = new GccsDbContext(options);
         await Task.WhenAll(MigrationDriftGuard.MigrateAsync(first), MigrationDriftGuard.MigrateAsync(second));
         Assert.Empty(await first.Database.GetPendingMigrationsAsync());
+    }
+
+    [PostgresFact]
+    public async Task Recovery_journal_blocks_changes_even_for_empty_statements()
+    {
+        await using var db = new GccsDbContext(await CreateDatabaseAsync());
+        await MigrationDriftGuard.MigrateAsync(db);
+        await MigrationDriftGuard.MigrateAsync(db);
+        var change = await Assert.ThrowsAsync<PostgresException>(() =>
+            db.Database.ExecuteSqlRawAsync("UPDATE gccs.identity_link_events SET step = step WHERE false"));
+        Assert.Contains("Identity link history is immutable", change.MessageText);
+        var removal = await Assert.ThrowsAsync<PostgresException>(() =>
+            db.Database.ExecuteSqlRawAsync("DELETE FROM gccs.identity_link_events WHERE false"));
+        Assert.Contains("Identity link history is immutable", removal.MessageText);
     }
 
     [PostgresFact]

@@ -14,7 +14,17 @@ internal static class IdentityLinkEndpoints
     internal static void AddIdentityLinks(this IServiceCollection services, IConfiguration config,
         bool developmentAuth, IWebHostEnvironment environment)
     {
-        var plans = config.GetSection("Authentication:IdentityLinks").Get<IdentityLinkPlan[]>() ?? [];
+        // The default array binder can silently drop an invalid case, removing its subject reservation.
+        var section = config.GetSection("Authentication:IdentityLinks");
+        if (!string.IsNullOrEmpty(section.Value))
+            throw new InvalidOperationException("Identity recovery configuration must be an array.");
+        var plans = section.GetChildren().Select((entry, index) =>
+        {
+            if (entry.Key != index.ToString(System.Globalization.CultureInfo.InvariantCulture) || entry.Value != null)
+                throw new InvalidOperationException("Invalid identity recovery case index.");
+            return entry.Get<IdentityLinkPlan>(options => options.ErrorOnUnknownConfiguration = true)
+                ?? throw new InvalidOperationException("Missing identity recovery case.");
+        }).ToArray();
         if (plans.Length == 0) return;
         var subjects = plans.SelectMany(p => new[] { p.OwnerId, p.CustomerId }).ToHashSet();
         if (developmentAuth || !config.GetValue("Security:MembershipAuthorization:Enforce", !environment.IsDevelopment())
@@ -63,11 +73,16 @@ internal static class IdentityLinkEndpoints
             || principal.FindFirstValue("scp")?.Split(' ').Contains(scope) != true
             || !Guid.TryParse(principal.FindFirstValue("tid"), out var directory)
             || !Guid.TryParse(principal.FindFirstValue("oid"), out var subject)
-            || !long.TryParse(principal.FindFirstValue("iat"), out var issued) || issued is < 1 or > 253402300799)
+            || !long.TryParse(principal.FindFirstValue("iat"), out var issued) || issued is < 1 or > 253402300799
+            || !long.TryParse(principal.FindFirstValue("exp"), out var expires) || expires is < 1 or > 253402300799)
             return null;
+        var notBefore = 0L;
+        if (principal.FindFirstValue("nbf") is string start &&
+            (!long.TryParse(start, out notBefore) || notBefore is < 0 or > 253402300799)) return null;
         return new(directory, subject, principal.FindFirstValue(ClaimTypes.Email),
             !customer && principal.HasClaim("roles", PlatformAuthorization.PlatformOperatorRole),
-            DateTimeOffset.FromUnixTimeSeconds(issued));
+            DateTimeOffset.FromUnixTimeSeconds(issued), DateTimeOffset.FromUnixTimeSeconds(expires),
+            DateTimeOffset.FromUnixTimeSeconds(notBefore));
     }
 
     internal static async Task ResolveAsync(TokenValidatedContext context)
