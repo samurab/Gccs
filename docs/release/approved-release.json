@@ -1,40 +1,40 @@
 {
   "schemaVersion": 2,
   "status": "approved",
-  "version": "1.0.0",
-  "candidateTag": "v1.0.0-rc.1",
-  "releaseTag": "v1.0.0",
-  "commitSha": "d97a9d5908dcfea8864c712accd9ecbc40152056",
+  "version": "1.1.0",
+  "candidateTag": "v1.1.0-rc.1",
+  "releaseTag": "v1.1.0",
+  "commitSha": "3a51afafced211316354d3df68f9dc6ec07994d7",
   "approvedAt": "2027-01-01",
-  "approvalScope": "Solo-controlled No-CUI pilot production release. SPRS report generation is excluded from v1.0.0. Neither Manual lookup nor Approved customer portal activation is authorized.",
+  "approvalScope": "Accountable pilot owner authorizes v1.1.0 only for the restricted No-CUI pilot. Exclude SPRS generation, identity creation and recovery activation. Keep Manual lookup and Approved customer portal disabled. Reserve v1.0.1 for separately authorized rollback.",
   "dataPosture": "no-cui-only",
   "staging": {
     "environment": "staging",
-    "runId": 53037205463,
-    "evidenceUrl": "https://github.com/samurab/Gccs/actions/runs/53037205463"
+    "runId": 53213743657,
+    "evidenceUrl": "https://github.com/samurab/Gccs/actions/runs/53213743657"
   },
   "artifacts": {
     "mode": "immutable-promotion",
-    "releaseAssetTag": "v1.0.0-rc.1",
+    "releaseAssetTag": "v1.1.0-rc.1",
     "api": {
       "name": "fedril-api.zip",
-      "sha256": "a90da01d063d90cfa18426564b574af30e96989932cdb7705682ea3662401633"
+      "sha256": "d688ed148d31d9e445d6f0955a549a665c1d1d6b0a6c39a0889e81cdb8761033"
     },
     "web": {
       "name": "fedril-web.zip",
-      "sha256": "3547c6d1fc1263f2c2db9034db0824de12bee90faed3eb3d0082d42944d921f8"
+      "sha256": "bd6333ae2f3fbc4c50d834dfccc48bbacaac1ad7939bdd303f1b4f18837fc845"
     },
     "migration": {
       "name": "fedril-migrations.zip",
-      "sha256": "c7bf362c30982bf6440a7919468faa04e5a10d557dfaf3dc16d733a17df07618"
+      "sha256": "4f14e8b13466cd136fa97364e298475f3450e0c21472540f6d64010f742d5a34"
     },
     "sbom": {
       "name": "fedril-sbom.spdx.json",
-      "sha256": "556ac4946d8db9f87e3ef9ab56595aaef656caefad44075d3ac0ab34ec28d4a7"
+      "sha256": "dbab84ef1057e43abd3a8b4502078b3169becc1cff9ebf6354fe1fca63f80e90"
     },
     "metadata": {
       "name": "release-metadata.json",
-      "sha256": "d4fb9c5ae04365b2fecfe9e0209cbedeefe9d3b454ac2533f5e1631275fb3086"
+      "sha256": "e0039597cdc6d637e21ab86527028533d3a9039a87fa80eb43da58d17ddb6a84"
     }
   },
   "approvals": {
@@ -43,6 +43,6 @@
     "product": true
   },
   "rollback": {
-    "sourceTag": "v0.1.1"
+    "sourceTag": "v1.0.1"
   }
 }
