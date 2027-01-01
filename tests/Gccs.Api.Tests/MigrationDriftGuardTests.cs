@@ -41,16 +41,19 @@ public sealed class MigrationDriftGuardTests
         await using var db = new GccsDbContext(await CreateDatabaseAsync());
         const string prior = "20260926221414_RecoverSspExportReviewPolicy";
         const string intent = "20261018171852_AddDurableObjectWriteIntents";
+        const string lastHistorical = "20261230192000_AddPortalDecisions";
         var migrator = db.GetService<IMigrator>();
         await migrator.MigrateAsync(prior);
         // Simulate the main lineage, which went directly from the September baseline to December.
         await using (var connection = new NpgsqlConnection(db.Database.GetConnectionString()))
         {
             await connection.OpenAsync();
-            await using var command = new NpgsqlCommand(migrator.GenerateScript(intent), connection);
+            await using var command = new NpgsqlCommand(migrator.GenerateScript(intent, lastHistorical), connection);
             await command.ExecuteNonQueryAsync();
         }
-        Assert.Equal([intent], (await db.Database.GetPendingMigrationsAsync()).ToArray());
+        var expectedPending = db.Database.GetMigrations().Where(id =>
+            id == intent || string.CompareOrdinal(id, lastHistorical) > 0);
+        Assert.Equal(expectedPending, await db.Database.GetPendingMigrationsAsync());
         await MigrationDriftGuard.MigrateAsync(db);
         await MigrationDriftGuard.MigrateAsync(db);
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());

@@ -317,7 +317,7 @@ jobs:
         run: |
           PGPASSWORD=gccs_dev_password createdb -h 127.0.0.1 -U gccs -O gccs evidence_policy_test
           dotnet test tests/Gccs.Api.Tests/Gccs.Api.Tests.csproj --no-restore \
-            --filter '(FullyQualifiedName~ExternalReference|FullyQualifiedName~MigrationDriftGuardTests)&Category=PostgresIntegration'
+            --filter '(FullyQualifiedName~ExternalReference|FullyQualifiedName~IdentityLinkTests|FullyQualifiedName~MigrationDriftGuardTests)&Category=PostgresIntegration'
 
       - name: Verify report, SPRS calculation, and audit transaction rollback
         run: >
