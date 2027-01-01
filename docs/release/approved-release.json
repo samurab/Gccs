@@ -1,40 +1,40 @@
 {
   "schemaVersion": 2,
   "status": "approved",
-  "version": "0.1.1",
-  "candidateTag": "v0.1.1-rc.1",
-  "releaseTag": "v0.1.1",
-  "commitSha": "2c1784a0e79ea6db0f9de0eaa119c88c2a911948",
-  "approvedAt": "2026-09-26",
-  "approvalScope": "Solo-controlled No-CUI pilot production release",
+  "version": "1.0.0",
+  "candidateTag": "v1.0.0-rc.1",
+  "releaseTag": "v1.0.0",
+  "commitSha": "d97a9d5908dcfea8864c712accd9ecbc40152056",
+  "approvedAt": "2027-01-01",
+  "approvalScope": "Solo-controlled No-CUI pilot production release. SPRS report generation is excluded from v1.0.0. Neither Manual lookup nor Approved customer portal activation is authorized.",
   "dataPosture": "no-cui-only",
   "staging": {
     "environment": "staging",
-    "runId": 36276437698,
-    "evidenceUrl": "https://github.com/samurab/Gccs/actions/runs/36276437698"
+    "runId": 53037205463,
+    "evidenceUrl": "https://github.com/samurab/Gccs/actions/runs/53037205463"
   },
   "artifacts": {
     "mode": "immutable-promotion",
-    "releaseAssetTag": "v0.1.1-rc.1",
+    "releaseAssetTag": "v1.0.0-rc.1",
     "api": {
       "name": "fedril-api.zip",
-      "sha256": "02e707c747469a8269554815e757ea47ec209ac718df98923c8604b707604d20"
+      "sha256": "a90da01d063d90cfa18426564b574af30e96989932cdb7705682ea3662401633"
     },
     "web": {
       "name": "fedril-web.zip",
-      "sha256": "441421d6a02debeacd344755637e5775364fc6ec8893dbb13be7c453ac48fc7a"
+      "sha256": "3547c6d1fc1263f2c2db9034db0824de12bee90faed3eb3d0082d42944d921f8"
     },
     "migration": {
       "name": "fedril-migrations.zip",
-      "sha256": "2c1b740ec6b516e0d66ef6e2e880d753a18c16f2bae330af0d68d01b6a03f3a0"
+      "sha256": "c7bf362c30982bf6440a7919468faa04e5a10d557dfaf3dc16d733a17df07618"
     },
     "sbom": {
       "name": "fedril-sbom.spdx.json",
-      "sha256": "bfa0630455e730c7b36767fcb3e1e9d40c8151420cbe230dcc5aa64f3d1f93b0"
+      "sha256": "556ac4946d8db9f87e3ef9ab56595aaef656caefad44075d3ac0ab34ec28d4a7"
     },
     "metadata": {
       "name": "release-metadata.json",
-      "sha256": "8ac9321caf5e770529d3c13ee5c75897b298e99a3e93e14383f6e72292e20180"
+      "sha256": "d4fb9c5ae04365b2fecfe9e0209cbedeefe9d3b454ac2533f5e1631275fb3086"
     }
   },
   "approvals": {
@@ -43,6 +43,6 @@
     "product": true
   },
   "rollback": {
-    "sourceTag": "v0.1.0"
+    "sourceTag": "v0.1.1"
   }
 }
