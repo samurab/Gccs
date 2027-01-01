@@ -50,6 +50,7 @@ public static class ApiSecurityExtensions
         var developmentAuthEnabled = environment.IsDevelopment() &&
             configuration.GetValue("Security:DevelopmentAuth:Enabled", true);
 
+        services.AddIdentityLinks(configuration, developmentAuthEnabled, environment);
         if (developmentAuthEnabled)
         {
             services.AddAuthentication(DevelopmentAuthenticationScheme)
@@ -290,7 +291,9 @@ public static class ApiSecurityExtensions
                     context.Principal,
                     authenticationPlane,
                     allowUsernameEmailFallback);
-                return Task.CompletedTask;
+                return authenticationPlane == CustomerAuthenticationPlane
+                    ? IdentityLinkEndpoints.ResolveAsync(context)
+                    : Task.CompletedTask;
             }
         };
     }

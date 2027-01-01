@@ -381,6 +381,8 @@ app.MapPost("/api/public/demo-request-details/responses", async (
 .WithMetadata(new RequestSizeLimitAttribute(12_288))
 .WithName("SubmitPublicDemoFollowUpResponse");
 
+app.MapIdentityLinks();
+
 var platformApi = app.MapGroup("/api/platform")
     .RequireAuthorization()
     .RequireRateLimiting("api")

@@ -17,7 +17,11 @@ const intent = "20261018171852_AddDurableObjectWriteIntents";
 const start = script.lastIndexOf("START TRANSACTION;", script.indexOf(intent));
 const end = script.indexOf("COMMIT;", script.lastIndexOf(intent)) + "COMMIT;".length;
 assert.ok(start > 0 && end > start);
-const previous = script.slice(0, start) + script.slice(end);
+// Only the historical lineage through portal decisions may lack the restored migration.
+const lastHistorical = script.lastIndexOf("20261230192000_AddPortalDecisions");
+const historicalEnd = script.indexOf("COMMIT;", lastHistorical) + "COMMIT;".length;
+assert.ok(lastHistorical > end && historicalEnd > lastHistorical);
+const previous = script.slice(0, start) + script.slice(end, historicalEnd);
 assert.throws(() => prepareMigrations(previous), /history/);
 const history = 'SELECT "MigrationId" FROM gccs."__EFMigrationsHistory" ORDER BY 1';
 const checksums = `SELECT md5(row_to_json(a)::text) FROM gccs.audit_log_entries a ORDER BY 1`;
@@ -86,6 +90,9 @@ function blocked(db, reason) {
 }
 fresh(`INSERT INTO gccs."__EFMigrationsHistory" VALUES ('20990101000000_Unknown','test')`);
 blocked(fresh, /unknown, duplicate or non-contiguous/);
+const extendedGap = database();
+extendedGap(previous + script.slice(historicalEnd) + fixture);
+blocked(extendedGap, /unknown, duplicate or non-contiguous/);
 const partial = database();
 partial(previous + fixture + "ALTER TABLE gccs.object_cleanup ADD expected_e_tag text;");
 blocked(partial, /schema without history/);

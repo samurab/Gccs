@@ -432,6 +432,7 @@ public static class DependencyInjection
             services.AddScoped<ICuiSupportEscalationRepository, EfCuiSupportEscalationRepository>();
             services.AddScoped<ICuiReadyApprovalChecklistGate>(provider => provider.GetRequiredService<CuiReadyApprovalChecklistService>());
             services.AddScoped<ITenantMembershipRepository, EfTenantMembershipRepository>();
+            services.AddScoped<IIdentityLinkStore, EfIdentityLinkStore>();
             services.AddScoped<ITenantWorkspaceSelectionRepository, EfTenantWorkspaceSelectionRepository>();
             services.AddScoped<ITenantInvitationRepository, EfTenantInvitationRepository>();
             services.AddScoped<IInvitationDeliveryRepository, EfInvitationDeliveryRepository>();

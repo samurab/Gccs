@@ -10,20 +10,9 @@ namespace Gccs.Api.Tests;
 [Trait("Category", "PostgresIntegration")]
 public sealed class MigrationDriftGuardTests
 {
-    private static async Task<DbContextOptions<GccsDbContext>> CreateDatabaseAsync()
-    {
-        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("GCCS_TEST_POSTGRES_CONNECTION"));
-        Assert.True(settings.Host is "127.0.0.1" or "localhost" || settings.Host?.StartsWith('/') == true);
-        var database = "migration_guard_" + Guid.NewGuid().ToString("N");
-        await using (var admin = new NpgsqlConnection(settings.ConnectionString))
-        {
-            await admin.OpenAsync();
-            await using var create = new NpgsqlCommand($"CREATE DATABASE {database} TEMPLATE template0", admin);
-            await create.ExecuteNonQueryAsync();
-        }
-        settings.Database = database;
-        return new DbContextOptionsBuilder<GccsDbContext>().UseGccsPostgres(settings.ConnectionString).Options;
-    }
+    private static async Task<DbContextOptions<GccsDbContext>> CreateDatabaseAsync() =>
+        new DbContextOptionsBuilder<GccsDbContext>()
+            .UseGccsPostgres(await PostgresTestDatabase.CreateIsolatedAsync()).Options;
 
     [PostgresFact]
     public async Task Concurrent_startup_on_empty_database_serializes_migration()
@@ -36,21 +25,38 @@ public sealed class MigrationDriftGuardTests
     }
 
     [PostgresFact]
+    public async Task Recovery_journal_blocks_changes_even_for_empty_statements()
+    {
+        await using var db = new GccsDbContext(await CreateDatabaseAsync());
+        await MigrationDriftGuard.MigrateAsync(db);
+        await MigrationDriftGuard.MigrateAsync(db);
+        var change = await Assert.ThrowsAsync<PostgresException>(() =>
+            db.Database.ExecuteSqlRawAsync("UPDATE gccs.identity_link_events SET step = step WHERE false"));
+        Assert.Contains("Identity link history is immutable", change.MessageText);
+        var removal = await Assert.ThrowsAsync<PostgresException>(() =>
+            db.Database.ExecuteSqlRawAsync("DELETE FROM gccs.identity_link_events WHERE false"));
+        Assert.Contains("Identity link history is immutable", removal.MessageText);
+    }
+
+    [PostgresFact]
     public async Task Startup_reconciles_the_gap_once()
     {
         await using var db = new GccsDbContext(await CreateDatabaseAsync());
         const string prior = "20260926221414_RecoverSspExportReviewPolicy";
         const string intent = "20261018171852_AddDurableObjectWriteIntents";
+        const string lastHistorical = "20261230192000_AddPortalDecisions";
         var migrator = db.GetService<IMigrator>();
         await migrator.MigrateAsync(prior);
         // Simulate the main lineage, which went directly from the September baseline to December.
         await using (var connection = new NpgsqlConnection(db.Database.GetConnectionString()))
         {
             await connection.OpenAsync();
-            await using var command = new NpgsqlCommand(migrator.GenerateScript(intent), connection);
+            await using var command = new NpgsqlCommand(migrator.GenerateScript(intent, lastHistorical), connection);
             await command.ExecuteNonQueryAsync();
         }
-        Assert.Equal([intent], (await db.Database.GetPendingMigrationsAsync()).ToArray());
+        var expectedPending = db.Database.GetMigrations().Where(id =>
+            id == intent || string.CompareOrdinal(id, lastHistorical) > 0);
+        Assert.Equal(expectedPending, await db.Database.GetPendingMigrationsAsync());
         await MigrationDriftGuard.MigrateAsync(db);
         await MigrationDriftGuard.MigrateAsync(db);
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());

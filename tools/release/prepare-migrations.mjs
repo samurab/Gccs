@@ -31,7 +31,7 @@ $lock$;
   return {
     predeploy: lock + verify(false) + read(database + "predeploy-compliance-task-search-index.sql"),
     migrations: verify(false) + script.replace(/^\uFEFF/, "") + "\n" +
-      read(database + "customer-held-reference-protections.sql") + "\n" + verify(true)
+      read(database + "identity-link-protections.sql") + "\n" + read(database + "customer-held-reference-protections.sql") + "\n" + verify(true)
   };
 }
 
