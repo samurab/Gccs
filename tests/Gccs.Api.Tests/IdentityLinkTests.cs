@@ -305,7 +305,18 @@ public sealed class IdentityLinkTests
         Assert.Equal(HttpStatusCode.NoContent, await Send("revoke", addSecondMembership ? owner : reviewer));
         Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", fresh));
         Assert.Equal(HttpStatusCode.NotFound, await Send("request", owner));
-        Assert.Equal(4, (await store.HistoryAsync(plan, default)).Count);
+        // Replaying startup against a populated schema must not revive a revoked case.
+        var journal = (await store.HistoryAsync(plan, default)).ToArray();
+        var audit = await events.OrderBy(a => a.Id).Select(a => new { a.Id, a.ActorUserId, a.OccurredAt }).ToArrayAsync();
+        var history = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+        Assert.Contains("20270101050000_AddIdentityLinkEvents", history);
+        await MigrationDriftGuard.MigrateAsync(db);
+        Assert.Equal(history, (await db.Database.GetAppliedMigrationsAsync()).ToArray());
+        Assert.Equal(journal, (await store.HistoryAsync(plan, default)).ToArray());
+        Assert.Equal(audit, await events.OrderBy(a => a.Id)
+            .Select(a => new { a.Id, a.ActorUserId, a.OccurredAt }).ToArrayAsync());
+        Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", fresh));
+        Assert.Equal(4, journal.Length);
         Assert.Equal(4, await events.CountAsync());
         Assert.Equal(1, await events.CountAsync(e => e.ActorUserId == plan.CustomerId));
         Assert.Equal(addSecondMembership ? 1 : 2, await events.CountAsync(e => e.ActorUserId == plan.ReviewerId));
