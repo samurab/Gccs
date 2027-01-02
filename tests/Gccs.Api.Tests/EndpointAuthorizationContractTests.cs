@@ -21,26 +21,6 @@ public sealed class EndpointAuthorizationContractTests : IClassFixture<WebApplic
         });
     }
 
-    [Theory]
-    [InlineData("Authentication:IdentityLinks")]
-    [InlineData("Authentication:IdentityLinks:0:OwnerId")]
-    public void Rollback_refuses_recovery_configuration_before_startup(string key)
-    {
-        using var configured = _factory.WithWebHostBuilder(builder =>
-            builder.UseSetting(key, Guid.NewGuid().ToString()));
-        var error = Assert.Throws<InvalidOperationException>(() => configured.CreateClient());
-        Assert.Contains("Recovery cases are not supported by this rollback build", error.Message);
-    }
-
-    [Fact]
-    public void Rollback_exposes_no_identity_link_routes()
-    {
-        var endpoints = _factory.Services.GetRequiredService<EndpointDataSource>().Endpoints;
-        Assert.Contains(endpoints.OfType<RouteEndpoint>(), e => e.RoutePattern.RawText == "/health");
-        Assert.DoesNotContain(endpoints.OfType<RouteEndpoint>(), e =>
-            e.RoutePattern.RawText?.Contains("identity-links", StringComparison.OrdinalIgnoreCase) == true);
-    }
-
     [Fact]
     public void Report_endpoint_inventory_matches_the_executable_authorization_contract()
     {

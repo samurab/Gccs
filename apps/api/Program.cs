@@ -126,13 +126,6 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 builder.Services.AddHttpClient();
 builder.Services.Configure<LocalDependencyOptions>(builder.Configuration.GetSection(LocalDependencyOptions.SectionName));
 builder.Services.AddScoped<LocalDependencyHealthService>();
-// This compatibility build reads schema 119 without accepting recovery cases.
-// Refuse stale case settings before registration, migrations or background work.
-if (builder.Configuration.GetSection("Authentication:IdentityLinks").Exists())
-{
-    throw new InvalidOperationException("Recovery cases are not supported by this rollback build.");
-}
-
 builder.Services.AddGccsApiSecurity(builder.Configuration, builder.Environment);
 builder.Services.AddGccsInfrastructure(builder.Configuration);
 builder.Services.AddSingleton(_ => new DataHandlingNoticePackage(
@@ -387,6 +380,8 @@ app.MapPost("/api/public/demo-request-details/responses", async (
 .RequireRateLimiting("demoRequests")
 .WithMetadata(new RequestSizeLimitAttribute(12_288))
 .WithName("SubmitPublicDemoFollowUpResponse");
+
+app.MapIdentityLinks();
 
 var platformApi = app.MapGroup("/api/platform")
     .RequireAuthorization()
