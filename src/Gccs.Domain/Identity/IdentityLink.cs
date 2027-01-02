@@ -17,7 +17,9 @@ public sealed record IdentityLinkPlan(Guid CaseId, Guid TenantId, Guid Workforce
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             $"owner-email-v1|{CaseId:D}|{OriginalEmail}|{ReplacementEmail}")));
 
-    private static bool Canonical(string? email) =>
+    public SingleOperatorPolicy? SingleOperator { get; init; }
+
+    internal static bool Canonical(string? email) =>
         email is { Length: > 0 and <= 320 } && email.All(c => c is > ' ' and < (char)127 && c != '|')
         && email == email.ToLowerInvariant() && MailAddress.TryCreate(email, out var parsed)
         && parsed.Address == email && parsed.Host.Contains('.') && !parsed.Host.EndsWith('.');
@@ -33,13 +35,14 @@ public sealed record IdentityLinkPlan(Guid CaseId, Guid TenantId, Guid Workforce
             (Canonical(OriginalEmail) && Canonical(ReplacementEmail) && OriginalEmail != ReplacementEmail))
         && !new[] { CaseId, TenantId, WorkforceDirectoryId, OwnerId, CustomerDirectoryId, CustomerId, ReviewerId }.Contains(Guid.Empty)
         && WorkforceDirectoryId != CustomerDirectoryId && OwnerId != CustomerId
-        && ReviewerId != OwnerId && ReviewerId != CustomerId;
+        && (SingleOperator is null ? ReviewerId != OwnerId && ReviewerId != CustomerId :
+            ReviewerId == OwnerId && OriginalEmail is null && ReplacementEmail is null && SingleOperator.Valid);
 }
 
 public enum LinkStep { Requested = 1, Confirmed, Approved, Revoked }
 
 public sealed record LinkEvent(IdentityLinkPlan Plan, Guid MembershipId, LinkStep Step, DateTimeOffset At,
-    string? EmailBinding = null);
+    string? EmailBinding = null, string? PolicyBinding = null, string? Nonce = null);
 
 public static class IdentityLink
 {
@@ -48,9 +51,10 @@ public static class IdentityLink
     public static bool CanAppend(IdentityLinkPlan plan, IReadOnlyList<LinkEvent> history,
         LinkStep next, DateTimeOffset now)
     {
-        if (!plan.Valid || history.Any(e => e.Plan != plan || e.EmailBinding != plan.EmailBinding ||
+        if (!plan.Valid || history.Any(e => e.Plan != plan || e.EmailBinding != plan.EmailBinding || e.PolicyBinding != plan.SingleOperator?.Binding ||
             e.MembershipId != history[0].MembershipId || e.At > now))
             return false;
+        if (next != LinkStep.Revoked && plan.SingleOperator is { } policy && !policy.Open(now)) return false;
         if (history.Count == 0) return next == LinkStep.Requested;
         if (history.Any(e => e.Step == LinkStep.Revoked)) return false;
         if (next == LinkStep.Revoked) return true;
@@ -65,7 +69,10 @@ public static class IdentityLink
     public static bool Active(IdentityLinkPlan plan, IReadOnlyList<LinkEvent> history, DateTimeOffset issued) =>
         history is [{ Step: LinkStep.Requested } request, { Step: LinkStep.Confirmed } confirmation,
                     { Step: LinkStep.Approved } approval]
-        && plan.Valid && history.All(e => e.Plan == plan && e.EmailBinding == plan.EmailBinding && e.MembershipId == request.MembershipId)
+        && plan.Valid && history.All(e => e.Plan == plan && e.EmailBinding == plan.EmailBinding &&
+            e.PolicyBinding == plan.SingleOperator?.Binding && e.MembershipId == request.MembershipId)
+        && (plan.SingleOperator is null || (plan.SingleOperator.Open(request.At) && plan.SingleOperator.Open(approval.At)
+            && confirmation.Nonce is { Length: 64 }))
         && request.At <= confirmation.At && confirmation.At <= approval.At
         && approval.At < request.At + DecisionWindow && issued > approval.At;
 }

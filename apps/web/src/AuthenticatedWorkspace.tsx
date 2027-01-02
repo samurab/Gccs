@@ -10,6 +10,7 @@ import {
   shouldRenderPlatformTenantAdminPage
 } from "./routing";
 
+const OwnerRecovery = lazy(() => import("./OwnerRecovery").then(module => ({ default: module.OwnerRecovery })));
 const App = lazy(() => import("./App").then((module) => ({ default: module.App })));
 const InvitationAcceptancePage = lazy(() => import("./InvitationAcceptancePage").then((module) => ({ default: module.InvitationAcceptancePage })));
 const PlatformAdminHomePage = lazy(() => import("./PlatformAdminHomePage").then((module) => ({ default: module.PlatformAdminHomePage })));
@@ -20,7 +21,9 @@ const PlatformCustomerDetailPage = lazy(() => import("./PlatformCustomerDetailPa
 const PortalReviewPage = lazy(() => import("./PortalReviewPage").then((module) => ({ default: module.PortalReviewPage })));
 
 export function AuthenticatedWorkspace() {
-  const page = shouldRenderInvitationAcceptancePage() ? (
+  const recovery = ["/app", "/platform"].includes(window.location.pathname) &&
+    new URLSearchParams(window.location.search).get("recovery") === "owner";
+  const page = recovery ? <OwnerRecovery /> : shouldRenderInvitationAcceptancePage() ? (
     <InvitationAcceptancePage />
   ) : shouldRenderPortalReviewPage() ? (
     <PortalReviewPage />
