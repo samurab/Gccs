@@ -217,7 +217,7 @@ public sealed class IdentityLinkTests
             """);
         await MigrationDriftGuard.MigrateAsync(db);
         var after = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
-        Assert.Equal(before.Append("20270102040000_BindOwnerEmailMigration"), after);
+        Assert.Equal(before.Append("20270102040000_BindOwnerEmailMigration").Append("20270102210000_AddSingleOperatorRecovery"), after);
         var store = new EfIdentityLinkStore(db, new FailAudit());
         var history = await store.HistoryAsync(plan, default);
         var request = Assert.Single(history);
