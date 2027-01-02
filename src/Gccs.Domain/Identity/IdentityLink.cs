@@ -22,6 +22,12 @@ public sealed record IdentityLinkPlan(Guid CaseId, Guid TenantId, Guid Workforce
         && email == email.ToLowerInvariant() && MailAddress.TryCreate(email, out var parsed)
         && parsed.Address == email && parsed.Host.Contains('.') && !parsed.Host.EndsWith('.');
 
+    public bool IsIndependentReviewerEmail(string? email) =>
+        email is { Length: > 0 and <= 320 } && email.All(char.IsAscii)
+        && Canonical(email.ToLowerInvariant())
+        && !string.Equals(email, OriginalEmail, StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(email, ReplacementEmail, StringComparison.OrdinalIgnoreCase);
+
     public bool Valid =>
         ((OriginalEmail is null && ReplacementEmail is null) ||
             (Canonical(OriginalEmail) && Canonical(ReplacementEmail) && OriginalEmail != ReplacementEmail))

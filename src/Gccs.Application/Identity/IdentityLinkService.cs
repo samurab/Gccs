@@ -42,9 +42,7 @@ public sealed class IdentityLinkService(IIdentityLinkStore store, IApplicationTr
             LinkStep.Confirmed => actor.Directory == plan.CustomerDirectoryId && actor.Subject == plan.CustomerId
                 && !string.IsNullOrWhiteSpace(actor.Email),
             LinkStep.Approved => reviewer && (plan.ReplacementEmail is null ||
-                (!string.IsNullOrWhiteSpace(actor.Email) &&
-                 !string.Equals(actor.Email, plan.OriginalEmail, StringComparison.OrdinalIgnoreCase) &&
-                 !string.Equals(actor.Email, plan.ReplacementEmail, StringComparison.OrdinalIgnoreCase))),
+                plan.IsIndependentReviewerEmail(actor.Email)),
             LinkStep.Revoked => owner || reviewer,
             _ => false
         };

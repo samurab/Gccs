@@ -166,6 +166,17 @@ public sealed class IdentityLinkTests
 
     private const string Target = "replacement@example.invalid";
 
+    [Fact]
+    public void Nested_address_settings_cannot_fall_back_to_ordinary_recovery()
+    {
+        var builder = WebApplication.CreateBuilder();
+        Configure(builder, plan);
+        builder.Configuration["Authentication:IdentityLinks:0:OriginalEmail:0"] = Email;
+        builder.Configuration["Authentication:IdentityLinks:0:ReplacementEmail:0"] = Target;
+        Assert.Throws<InvalidOperationException>(() =>
+            builder.Services.AddIdentityLinks(builder.Configuration, false, builder.Environment));
+    }
+
     [Theory]
     [InlineData(null, Target)]
     [InlineData(Email, null)]
@@ -324,7 +335,7 @@ public sealed class IdentityLinkTests
         }
 
         var owner = Token(plan.OwnerId, age: 3);
-        var reviewer = Token(plan.ReviewerId, reviewer: true, email: "operator@example.invalid", age: 3);
+        var reviewer = Token(plan.ReviewerId, reviewer: true, email: "Operator@example.invalid", age: 3);
         var customer = Token(plan.CustomerId, true, email: customerEmail, age: 3);
         Task<string> StoredEmail() => db.Users.AsNoTracking().Where(u => u.Id == plan.OwnerId)
             .Select(u => u.Email).SingleAsync();
@@ -373,8 +384,14 @@ public sealed class IdentityLinkTests
         if (migrate)
         {
             Assert.Equal(HttpStatusCode.NotFound, await Send("approve", Token(plan.ReviewerId, reviewer: true, email: Target, age: 3)));
+            foreach (var address in new[] { Target + " ", " " + Email, "invalid", Email.ToUpperInvariant() })
+                Assert.Equal(HttpStatusCode.NotFound, await Send("approve",
+                    Token(plan.ReviewerId, reviewer: true, email: address, age: 3)));
             Assert.Equal(HttpStatusCode.NotFound, await Send("approve", reviewer, otherTenantId));
             Assert.Equal(HttpStatusCode.NotFound, await Send("approve", reviewer, legacyBody: true));
+            Assert.Equal(Email, await StoredEmail());
+            Assert.Equal(2, (await store.HistoryAsync(plan, default)).Count);
+            Assert.Equal(2, await events.CountAsync());
             var approval = new LinkActor(plan.WorkforceDirectoryId, plan.ReviewerId, "operator@example.invalid",
                 true, now, now.AddMinutes(5), now);
             var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
