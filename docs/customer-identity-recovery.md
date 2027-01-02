@@ -49,3 +49,31 @@ Use the prepared release bundle or guarded application migration path. Both inst
 Use step 4 to revoke before removing a case. Verify denial with the previously successful customer token and retain both journals. In-flight requests may already have passed authentication. Coordinate a pause for urgent revocation. Removing configuration alone leaves approved decisions on disk and restoring it could restore access. Never edit the user primary key or backdate audit actors. Retain the additive table and migration record. Earlier migration inventories can reject the new history, so use a compatible forward build for application rollback.
 
 Local verification uses `IdentityLinkTests` and `MigrationDriftGuardTests` with `GCCS_TEST_POSTGRES_CONNECTION` pointing only at an isolated PostgreSQL test service. The integration tests use a local signing key and synthetic issuer metadata. They do not verify Microsoft sign-in, real customer identity creation or production access.
+
+## Changing an existing Owner's email during recovery
+
+**Implemented locally, API only and disabled by default.** This variant updates the contact email on the original FeDril user. It links a separately authenticated customer identity. It does not rename a Microsoft account, create a mailbox, transfer workspace ownership or change a subscription.
+
+### Preparation
+
+1. Apply the checks above, including independent verification of control of both mailboxes and the two directory identities. The reviewer must be a different person with the designated workforce operator role. Separate logins controlled by one person are insufficient. Directory administrator permissions alone do not meet the operator check.
+2. Verify both identity providers issue an unambiguous email claim in the relevant access tokens. The migration rejects a username fallback. Email is an additional check alongside the pinned directory and object IDs. Do not authorize by email alone.
+3. Check for an existing FeDril user or pending invitation using the replacement address across workspaces. Resolve conflicts separately. Avoid new invitations or membership changes during the decision window.
+4. Test migration 119, `20270102040000_BindOwnerEmailMigration`, and a rollback build that understands this migration before any live change. The migration adds a nullable field on the protected journal. Existing rows retain a null binding. An earlier build with a shorter migration inventory can reject startup.
+5. Only after separate authorization, configure a **new** case in the existing server registry. Supply the seven GUID fields above plus both `OriginalEmail` and `ReplacementEmail` as different lowercase ASCII mailbox addresses. Omit both fields for ordinary recovery. Do not put real addresses in source or client requests. Verify the exact mapping with each participant out of band. Keep the case configuration stable across all replicas.
+
+### Local exercise
+
+Use only synthetic accounts. Send the following JSON for the request, confirmation and approval routes listed above.
+
+```json
+{"caseId":"<case GUID>","confirmEmailMigration":true}
+```
+
+1. Request as the pinned workforce Owner using the original email. The stored address stays unchanged.
+2. Confirm as the pinned customer using the replacement email. Workspace access still fails. The stored address stays unchanged.
+3. Independently review and approve as the pinned operator. The operator's email must differ from both addresses. A successful transaction changes the contact email and its update metadata, appends the journal decision and writes the audit event. User and membership IDs, grants, and old audit actors stay intact. Each migration decision has an `owner-email-migration-*` audit event. The journal binds the case to both addresses with a case-specific digest. Treat that digest as sensitive.
+4. Sign in again with the customer identity. Verify the original workspace, permissions and history. Check that a stale token, an unrelated workspace and an invitation acceptance fail. The configured link is still needed for future sign-ins.
+5. To test revocation, use the existing case-only revoke request. Revocation ends linked access and retains the new contact address. A reversal needs a separately reviewed recovery plan. Removing configuration without revocation can leave a restorable approval on disk.
+
+Approval briefly locks tenant, user, membership and invitation tables against concurrent writes. It declines immediately if a conflicting lock exists. A 404 may also indicate an expired or changed case. Reconcile journal, account and audit status before any retry. Never edit previous decisions or apply a destructive downgrade.

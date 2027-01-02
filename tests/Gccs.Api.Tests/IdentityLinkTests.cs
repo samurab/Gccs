@@ -20,6 +20,8 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols;
@@ -59,6 +61,10 @@ public sealed class IdentityLinkTests
     {
         foreach (var field in typeof(IdentityLinkPlan).GetProperties().Where(f => f.PropertyType == typeof(Guid)))
             builder.Configuration[$"Authentication:IdentityLinks:{index}:{field.Name}"] = field.GetValue(p)!.ToString();
+        if (p.OriginalEmail != null)
+            builder.Configuration[$"Authentication:IdentityLinks:{index}:OriginalEmail"] = p.OriginalEmail;
+        if (p.ReplacementEmail != null)
+            builder.Configuration[$"Authentication:IdentityLinks:{index}:ReplacementEmail"] = p.ReplacementEmail;
         builder.Configuration["Authentication:Customer:Authority"] = "https://customer.invalid";
         builder.Configuration["Authentication:Customer:Audience"] = "customer";
         builder.Configuration["Authentication:Workforce:Authority"] = "https://workforce.invalid";
@@ -105,7 +111,7 @@ public sealed class IdentityLinkTests
     private readonly SymmetricSecurityKey key = new(RandomNumberGenerator.GetBytes(32)) { KeyId = "test" };
 
     private string Token(Guid subject, bool customer = false, bool reviewer = false, string? email = Email,
-        Guid? directory = null, int age = 0, string? scope = null, bool expired = false)
+        Guid? directory = null, int age = 0, string? scope = null, bool expired = false, string? alias = null)
     {
         var plane = customer ? "customer" : "workforce";
         var claims = new Dictionary<string, object>
@@ -116,6 +122,7 @@ public sealed class IdentityLinkTests
         };
         if (reviewer) claims["roles"] = PlatformAuthorization.PlatformOperatorRole;
         if (email != null) claims["email"] = email;
+        if (alias != null) claims["emails"] = alias;
         return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = $"https://{plane}.invalid", Audience = plane, Claims = claims,
@@ -147,8 +154,74 @@ public sealed class IdentityLinkTests
     public Task Another_membership_blocks_resolution_but_allows_owner_revocation() =>
         RunCaseAsync(addSecondMembership: true);
 
-    private async Task RunCaseAsync(bool addSecondMembership)
+    private void SeedOwner(GccsDbContext db, IdentityLinkPlan plan)
     {
+        db.Tenants.Add(new TenantEntity { Id = plan.TenantId, Name = "Synthetic", Status = TenantStatus.Active,
+            DataPosture = TenantDataPosture.NoCui, CreatedAt = now });
+        db.Users.Add(new UserEntity { Id = plan.OwnerId, TenantId = plan.TenantId, Email = Email,
+            DisplayName = "Synthetic Owner", Status = UserStatus.Active, CreatedAt = now });
+        db.TenantMemberships.Add(new TenantMembershipEntity { Id = membership, UserId = plan.OwnerId,
+            TenantId = plan.TenantId, RoleName = RoleCatalog.Owner, Status = MembershipStatus.Active, CreatedAt = now });
+    }
+
+    private const string Target = "replacement@example.invalid";
+
+    [Theory]
+    [InlineData(null, Target)]
+    [InlineData(Email, null)]
+    [InlineData(Email, Email)]
+    [InlineData(Email, "bad")]
+    [InlineData(Email, "new@example.invalid ")]
+    [InlineData(Email, "new@example.invalid\nother@example.invalid")]
+    public void Invalid_email_migration_configuration_is_rejected(string? source, string? target)
+    {
+        var builder = WebApplication.CreateBuilder();
+        Configure(builder, plan with { OriginalEmail = source, ReplacementEmail = target });
+        Assert.Throws<InvalidOperationException>(() =>
+            builder.Services.AddIdentityLinks(builder.Configuration, false, builder.Environment));
+    }
+
+    [PostgresFact]
+    [Trait("Category", "PostgresIntegration")]
+    public Task Migrating_email_is_atomic_and_retains_original_owner_and_history() =>
+        RunCaseAsync(addSecondMembership: false, migrate: true);
+
+    [PostgresFact]
+    [Trait("Category", "PostgresIntegration")]
+    public async Task Upgrade_preserves_prior_decisions_and_cannot_convert_an_existing_request()
+    {
+        var options = new DbContextOptionsBuilder<GccsDbContext>()
+            .UseGccsPostgres(await PostgresTestDatabase.CreateIsolatedAsync()).Options;
+        await using var db = new GccsDbContext(options);
+        await db.GetService<IMigrator>().MigrateAsync("20270101050000_AddIdentityLinkEvents");
+        var before = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+        SeedOwner(db, plan);
+        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO gccs.identity_link_events
+              (case_id, tenant_id, membership_id, workforce_directory_id, owner_id, customer_directory_id,
+               customer_id, reviewer_id, step, actor_id, occurred_at)
+            VALUES ({plan.CaseId}, {plan.TenantId}, {membership}, {plan.WorkforceDirectoryId}, {plan.OwnerId},
+                    {plan.CustomerDirectoryId}, {plan.CustomerId}, {plan.ReviewerId}, 1, {plan.OwnerId}, {now})
+            """);
+        await MigrationDriftGuard.MigrateAsync(db);
+        var after = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+        Assert.Equal(before.Append("20270102040000_BindOwnerEmailMigration"), after);
+        var store = new EfIdentityLinkStore(db, new FailAudit());
+        var history = await store.HistoryAsync(plan, default);
+        var request = Assert.Single(history);
+        Assert.Null(request.EmailBinding);
+        Assert.Equal(membership, request.MembershipId);
+        Assert.True(IdentityLink.CanAppend(plan, history, LinkStep.Confirmed, now));
+        var changed = plan with { OriginalEmail = Email, ReplacementEmail = Target };
+        Assert.False(IdentityLink.CanAppend(changed, await store.HistoryAsync(changed, default), LinkStep.Confirmed, now));
+        Assert.Equal(Email, (await db.Users.AsNoTracking().SingleAsync()).Email);
+    }
+
+    private async Task RunCaseAsync(bool addSecondMembership, bool migrate = false)
+    {
+        var plan = migrate ? this.plan with { OriginalEmail = Email, ReplacementEmail = Target } : this.plan;
+        var customerEmail = plan.ReplacementEmail ?? Email;
         var connection = await PostgresTestDatabase.CreateIsolatedAsync();
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -192,18 +265,28 @@ public sealed class IdentityLinkTests
         await using var fixture = app.Services.CreateAsyncScope();
         var db = fixture.ServiceProvider.GetRequiredService<GccsDbContext>();
         await db.Database.MigrateAsync();
-        db.Tenants.Add(new TenantEntity { Id = plan.TenantId, Name = "Synthetic", Status = TenantStatus.Active,
-            DataPosture = TenantDataPosture.NoCui, CreatedAt = now });
-        db.Users.Add(new UserEntity { Id = plan.OwnerId, TenantId = plan.TenantId, Email = Email,
-            DisplayName = "Synthetic Owner", Status = UserStatus.Active, CreatedAt = now });
-        db.TenantMemberships.Add(new TenantMembershipEntity { Id = membership, UserId = plan.OwnerId,
-            TenantId = plan.TenantId, RoleName = RoleCatalog.Owner, Status = MembershipStatus.Active, CreatedAt = now });
+        SeedOwner(db, plan);
         await db.SaveChangesAsync();
+        var roleId = Guid.NewGuid();
+        var previousAuditId = Guid.NewGuid();
+        if (migrate)
+        {
+            db.Roles.Add(new RoleEntity { Id = roleId, TenantId = plan.TenantId,
+                Name = RoleCatalog.Owner, CreatedAt = now });
+            db.Set<UserRoleEntity>().Add(new UserRoleEntity { UserId = plan.OwnerId, RoleId = roleId });
+            foreach (var permission in RoleCatalog.GetPermissions(RoleCatalog.Owner))
+                db.Set<RolePermissionEntity>().Add(new RolePermissionEntity { RoleId = roleId, Permission = permission });
+            db.AuditLogEntries.Add(new AuditLogEntryEntity { Id = previousAuditId, TenantId = plan.TenantId,
+                ActorUserId = plan.OwnerId, Action = AuditAction.Created, EntityType = "Synthetic",
+                EntityId = plan.OwnerId.ToString(), Summary = "Prior history", OccurredAt = now.AddDays(-1),
+                EventType = "synthetic-created", Result = "succeeded" });
+            await db.SaveChangesAsync();
+        }
         var store = fixture.ServiceProvider.GetRequiredService<IIdentityLinkStore>();
         // EF alone creates the table. No case is eligible until the guard verifies journal protection.
-        Assert.Null(await store.EligibleMembershipAsync(plan, Email, default));
+        Assert.Null(await store.EligibleMembershipAsync(plan, customerEmail, default));
         await MigrationDriftGuard.MigrateAsync(db);
-        Assert.Equal(membership, await store.EligibleMembershipAsync(plan, Email, default));
+        Assert.Equal(membership, await store.EligibleMembershipAsync(plan, customerEmail, default));
         var failing = new IdentityLinkService(new EfIdentityLinkStore(db, new FailAudit()),
             fixture.ServiceProvider.GetRequiredService<IApplicationTransaction>(), clock);
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => failing.ChangeAsync(plan,
@@ -222,7 +305,8 @@ public sealed class IdentityLinkTests
         await app.StartAsync();
         using var client = app.GetTestClient();
 
-        async Task<HttpStatusCode> Send(string operation, string token, Guid? tenant = null)
+        async Task<HttpStatusCode> Send(string operation, string token, Guid? tenant = null,
+            bool legacyBody = false)
         {
             var probe = operation == "probe";
             var path = probe ? "/api/probe" : operation == "confirm" ? "/api/me/identity-links/confirm"
@@ -230,7 +314,9 @@ public sealed class IdentityLinkTests
             using var request = new HttpRequestMessage(probe ? HttpMethod.Get : HttpMethod.Post, path);
             request.Headers.Authorization = new("Bearer", token);
             request.Headers.Add(ApiSecurityExtensions.TenantSelectionHeader, (tenant ?? plan.TenantId).ToString());
-            if (!probe) request.Content = JsonContent.Create(new { plan.CaseId });
+            if (!probe) request.Content = migrate && !legacyBody && operation != "revoke"
+                ? JsonContent.Create(new { plan.CaseId, confirmEmailMigration = true })
+                : JsonContent.Create(new { plan.CaseId });
             using var response = await client.SendAsync(request);
             if (response.StatusCode == HttpStatusCode.OK && probe)
                 Assert.Equal($"{plan.OwnerId}/{plan.CustomerId}/{RoleCatalog.Owner}", await response.Content.ReadAsStringAsync());
@@ -239,8 +325,11 @@ public sealed class IdentityLinkTests
 
         var owner = Token(plan.OwnerId, age: 3);
         var reviewer = Token(plan.ReviewerId, reviewer: true, email: "operator@example.invalid", age: 3);
-        var customer = Token(plan.CustomerId, true, age: 3);
-        var events = db.AuditLogEntries.AsNoTracking().Where(a => a.TenantId == plan.TenantId);
+        var customer = Token(plan.CustomerId, true, email: customerEmail, age: 3);
+        Task<string> StoredEmail() => db.Users.AsNoTracking().Where(u => u.Id == plan.OwnerId)
+            .Select(u => u.Email).SingleAsync();
+        var events = db.AuditLogEntries.AsNoTracking()
+            .Where(a => a.TenantId == plan.TenantId && a.Id != previousAuditId);
         Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", customer));
         Assert.Equal(HttpStatusCode.NotFound, await Send("request", reviewer));
         Assert.Equal(HttpStatusCode.NotFound, await Send("request", Token(plan.OwnerId, age: 20)));
@@ -248,6 +337,13 @@ public sealed class IdentityLinkTests
         Assert.Equal(HttpStatusCode.NotFound, await Send("confirm", customer));
         Assert.Equal(HttpStatusCode.NotFound, await Send("request", Token(plan.OwnerId, age: 3, expired: true)));
         Assert.False(await events.AnyAsync());
+        if (migrate)
+        {
+            Assert.Equal(HttpStatusCode.NotFound, await Send("request", owner, legacyBody: true));
+            Assert.Equal(HttpStatusCode.NotFound, await Send("request", Token(plan.OwnerId, email: Target, age: 3)));
+            Assert.Null(await store.EligibleMembershipAsync(plan with { ReplacementEmail = "other@example.invalid" }, null, default));
+            Assert.Null(await store.EligibleMembershipAsync(plan with { OriginalEmail = "stale@example.invalid" }, null, default));
+        }
         var race = await Task.WhenAll(Send("request", owner), Send("request", owner));
         Assert.Contains(HttpStatusCode.NoContent, race);
         Assert.Contains(HttpStatusCode.NotFound, race);
@@ -255,17 +351,72 @@ public sealed class IdentityLinkTests
         Assert.Equal(HttpStatusCode.Unauthorized, await Send("confirm", owner));
         Assert.Equal(HttpStatusCode.Unauthorized, await Send("confirm", Token(plan.CustomerId, true, directory: Guid.NewGuid(), age: 3)));
         Assert.Equal(HttpStatusCode.NotFound, await Send("confirm", Token(Guid.NewGuid(), true, age: 3)));
-        Assert.Equal(HttpStatusCode.NotFound, await Send("confirm", Token(plan.CustomerId, true, email: null, age: 3)));
+        Assert.Equal(migrate ? HttpStatusCode.Unauthorized : HttpStatusCode.NotFound,
+            await Send("confirm", Token(plan.CustomerId, true, email: null, age: 3)));
         Assert.Equal(HttpStatusCode.NotFound, await Send("confirm", Token(plan.CustomerId, true, email: "other@example.invalid", age: 3)));
+        if (migrate)
+        {
+            Assert.Equal(HttpStatusCode.NotFound, await Send("confirm", Token(plan.CustomerId, true, age: 3)));
+            Assert.Equal(HttpStatusCode.NotFound, await Send("confirm", customer, legacyBody: true));
+            Assert.Equal(HttpStatusCode.Unauthorized,
+                await Send("confirm", Token(plan.CustomerId, true, email: Target, age: 3, alias: Email)));
+            var changed = plan with { ReplacementEmail = "changed@example.invalid" };
+            Assert.False(IdentityLink.CanAppend(changed, await store.HistoryAsync(changed, default), LinkStep.Confirmed, now));
+            Assert.False(IdentityLink.CanAppend(this.plan, await store.HistoryAsync(this.plan, default), LinkStep.Confirmed, now));
+        }
         Assert.Equal(HttpStatusCode.NoContent, await Send("confirm", customer));
         Assert.Equal(HttpStatusCode.NotFound, await Send("approve", Token(plan.OwnerId, reviewer: true, age: 3)));
         Assert.Equal(HttpStatusCode.NotFound, await Send("approve", Token(plan.ReviewerId, age: 3)));
         Assert.Equal(HttpStatusCode.NotFound, await Send("approve", Token(Guid.NewGuid(), reviewer: true, age: 3)));
         Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", customer));
-        Assert.Equal(HttpStatusCode.NoContent, await Send("approve", reviewer));
+        Assert.Equal(Email, await StoredEmail());
+        if (migrate)
+        {
+            Assert.Equal(HttpStatusCode.NotFound, await Send("approve", Token(plan.ReviewerId, reviewer: true, email: Target, age: 3)));
+            Assert.Equal(HttpStatusCode.NotFound, await Send("approve", reviewer, otherTenantId));
+            Assert.Equal(HttpStatusCode.NotFound, await Send("approve", reviewer, legacyBody: true));
+            var approval = new LinkActor(plan.WorkforceDirectoryId, plan.ReviewerId, "operator@example.invalid",
+                true, now, now.AddMinutes(5), now);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                failing.ChangeAsync(plan, approval, LinkStep.Approved, default));
+            Assert.Equal("Synthetic audit failure", error.Message);
+            Assert.Equal(Email, await StoredEmail());
+            Assert.Equal(2, (await store.HistoryAsync(plan, default)).Count);
+            Assert.Equal(2, await events.CountAsync());
+
+            var invite = new TenantInvitationEntity { Id = Guid.NewGuid(), TenantId = otherTenantId,
+                Email = Target.ToUpperInvariant(), Status = TenantInvitationStatus.Pending, RoleName = RoleCatalog.Owner,
+                CreatedAt = now, ExpiresAt = now.AddDays(1) };
+            db.TenantInvitations.Add(invite);
+            await db.SaveChangesAsync();
+            Assert.Equal(HttpStatusCode.NotFound, await Send("approve", reviewer));
+            Assert.Equal(Email, await StoredEmail());
+            invite.Status = TenantInvitationStatus.Revoked;
+            await db.SaveChangesAsync();
+            await using (var competitor = await db.Database.BeginTransactionAsync())
+            {
+                await db.Database.ExecuteSqlRawAsync("LOCK TABLE gccs.users IN ROW EXCLUSIVE MODE");
+                Assert.Equal(HttpStatusCode.NotFound, await Send("approve", reviewer));
+                Assert.Equal(Email, await StoredEmail());
+                await competitor.RollbackAsync();
+            }
+            var approvals = await Task.WhenAll(Send("approve", reviewer), Send("approve", reviewer));
+            Assert.Contains(HttpStatusCode.NoContent, approvals);
+            Assert.Contains(HttpStatusCode.NotFound, approvals);
+            Assert.Equal(Target, await StoredEmail());
+            Assert.Equal(1, await events.CountAsync(a => a.EventType == "owner-email-migration-approved"));
+            Assert.All(await events.ToListAsync(), a => Assert.DoesNotContain("@example.invalid",
+                System.Text.Json.JsonSerializer.Serialize(a)));
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.NoContent, await Send("approve", reviewer));
+        }
         Assert.Equal(HttpStatusCode.NotFound, await Send("approve", reviewer));
         clock.Now = DateTimeOffset.UtcNow.AddMinutes(1);
-        var fresh = Token(plan.CustomerId, true);
+        var fresh = Token(plan.CustomerId, true, email: customerEmail);
+        if (migrate)
+            Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", Token(plan.CustomerId, true)));
         Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", customer));
         Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", Token(plan.OwnerId, true)));
         Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", Token(plan.CustomerId, true, scope: "wrong")));
@@ -316,6 +467,19 @@ public sealed class IdentityLinkTests
         Assert.Equal(audit, await events.OrderBy(a => a.Id)
             .Select(a => new { a.Id, a.ActorUserId, a.OccurredAt }).ToArrayAsync());
         Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", fresh));
+        if (migrate)
+        {
+            var prior = await db.AuditLogEntries.AsNoTracking().SingleAsync(a => a.Id == previousAuditId);
+            Assert.Equal("Prior history", prior.Summary);
+            Assert.Equal(plan.OwnerId, prior.ActorUserId);
+            var grant = await db.Set<UserRoleEntity>().AsNoTracking().SingleAsync();
+            Assert.Equal(plan.OwnerId, grant.UserId);
+            Assert.Equal(roleId, grant.RoleId);
+            var permissions = await db.Set<RolePermissionEntity>().AsNoTracking()
+                .Where(p => p.RoleId == roleId).Select(p => p.Permission).ToArrayAsync();
+            Assert.Equal(RoleCatalog.GetPermissions(RoleCatalog.Owner).Order(), permissions.Order());
+        }
+        Assert.Equal(customerEmail, await StoredEmail());
         Assert.Equal(4, journal.Length);
         Assert.Equal(4, await events.CountAsync());
         Assert.Equal(1, await events.CountAsync(e => e.ActorUserId == plan.CustomerId));

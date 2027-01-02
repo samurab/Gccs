@@ -1,18 +1,39 @@
+using System.Net.Mail;
+using System.Security.Cryptography;
+using System.Text;
+
 namespace Gccs.Domain.Identity;
 
 // Directories are Entra tenants. TenantId is the contractor workspace.
 public sealed record IdentityLinkPlan(Guid CaseId, Guid TenantId, Guid WorkforceDirectoryId,
     Guid OwnerId, Guid CustomerDirectoryId, Guid CustomerId, Guid ReviewerId)
 {
+    // Only server-side case configuration can opt into a change of address.
+    public string? OriginalEmail { get; init; }
+    public string? ReplacementEmail { get; init; }
+    public override string ToString() => $"IdentityLinkPlan {CaseId}";
+
+    public string? EmailBinding => ReplacementEmail is null ? null :
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"owner-email-v1|{CaseId:D}|{OriginalEmail}|{ReplacementEmail}")));
+
+    private static bool Canonical(string? email) =>
+        email is { Length: > 0 and <= 320 } && email.All(c => c is > ' ' and < (char)127 && c != '|')
+        && email == email.ToLowerInvariant() && MailAddress.TryCreate(email, out var parsed)
+        && parsed.Address == email && parsed.Host.Contains('.') && !parsed.Host.EndsWith('.');
+
     public bool Valid =>
-        !new[] { CaseId, TenantId, WorkforceDirectoryId, OwnerId, CustomerDirectoryId, CustomerId, ReviewerId }.Contains(Guid.Empty)
+        ((OriginalEmail is null && ReplacementEmail is null) ||
+            (Canonical(OriginalEmail) && Canonical(ReplacementEmail) && OriginalEmail != ReplacementEmail))
+        && !new[] { CaseId, TenantId, WorkforceDirectoryId, OwnerId, CustomerDirectoryId, CustomerId, ReviewerId }.Contains(Guid.Empty)
         && WorkforceDirectoryId != CustomerDirectoryId && OwnerId != CustomerId
         && ReviewerId != OwnerId && ReviewerId != CustomerId;
 }
 
 public enum LinkStep { Requested = 1, Confirmed, Approved, Revoked }
 
-public sealed record LinkEvent(IdentityLinkPlan Plan, Guid MembershipId, LinkStep Step, DateTimeOffset At);
+public sealed record LinkEvent(IdentityLinkPlan Plan, Guid MembershipId, LinkStep Step, DateTimeOffset At,
+    string? EmailBinding = null);
 
 public static class IdentityLink
 {
@@ -21,7 +42,8 @@ public static class IdentityLink
     public static bool CanAppend(IdentityLinkPlan plan, IReadOnlyList<LinkEvent> history,
         LinkStep next, DateTimeOffset now)
     {
-        if (!plan.Valid || history.Any(e => e.Plan != plan || e.MembershipId != history[0].MembershipId || e.At > now))
+        if (!plan.Valid || history.Any(e => e.Plan != plan || e.EmailBinding != plan.EmailBinding ||
+            e.MembershipId != history[0].MembershipId || e.At > now))
             return false;
         if (history.Count == 0) return next == LinkStep.Requested;
         if (history.Any(e => e.Step == LinkStep.Revoked)) return false;
@@ -37,7 +59,7 @@ public static class IdentityLink
     public static bool Active(IdentityLinkPlan plan, IReadOnlyList<LinkEvent> history, DateTimeOffset issued) =>
         history is [{ Step: LinkStep.Requested } request, { Step: LinkStep.Confirmed } confirmation,
                     { Step: LinkStep.Approved } approval]
-        && plan.Valid && history.All(e => e.Plan == plan && e.MembershipId == request.MembershipId)
+        && plan.Valid && history.All(e => e.Plan == plan && e.EmailBinding == plan.EmailBinding && e.MembershipId == request.MembershipId)
         && request.At <= confirmation.At && confirmation.At <= approval.At
         && approval.At < request.At + DecisionWindow && issued > approval.At;
 }

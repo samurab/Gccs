@@ -9,7 +9,7 @@ internal static class IdentityLinkEndpoints
 {
     private sealed record Registry(IdentityLinkPlan[] Plans);
     private sealed record Confirmation;
-    internal sealed record Decision(Guid CaseId);
+    internal sealed record Decision(Guid CaseId, bool ConfirmEmailMigration = false);
 
     internal static void AddIdentityLinks(this IServiceCollection services, IConfiguration config,
         bool developmentAuth, IWebHostEnvironment environment)
@@ -52,8 +52,12 @@ internal static class IdentityLinkEndpoints
             {
                 context.Response.Headers.CacheControl = "no-store";
                 var plan = registry.Plans.SingleOrDefault(p => p.CaseId == decision.CaseId);
-                var actor = ReadActor(context.User, step == LinkStep.Confirmed);
+                var actor = ReadActor(context.User, step == LinkStep.Confirmed,
+                    plan?.ReplacementEmail != null && step != LinkStep.Revoked);
+                // A legacy case-only approval must never authorize an address change.
                 if (plan != null && actor != null && InScope(context, plan)
+                    && (step == LinkStep.Revoked ||
+                        decision.ConfirmEmailMigration == (plan.ReplacementEmail != null))
                     && await service.ChangeAsync(plan, actor, step, ct))
                     return Results.NoContent();
                 return ApiProblemDetails.Create(context, "Recovery unavailable",
@@ -65,7 +69,7 @@ internal static class IdentityLinkEndpoints
         !context.Request.Headers.TryGetValue(ApiSecurityExtensions.TenantSelectionHeader, out var selected)
         || (Guid.TryParse(selected.ToString(), out var tenant) && tenant == plan.TenantId);
 
-    private static LinkActor? ReadActor(ClaimsPrincipal principal, bool customer)
+    private static LinkActor? ReadActor(ClaimsPrincipal principal, bool customer, bool requireEmail)
     {
         var plane = customer ? ApiSecurityExtensions.CustomerAuthenticationPlane : ApiSecurityExtensions.WorkforceAuthenticationPlane;
         var scope = customer ? "access_as_customer" : "access_as_user";
@@ -79,7 +83,16 @@ internal static class IdentityLinkEndpoints
         var notBefore = 0L;
         if (principal.FindFirstValue("nbf") is string start &&
             (!long.TryParse(start, out notBefore) || notBefore is < 0 or > 253402300799)) return null;
-        return new(directory, subject, principal.FindFirstValue(ClaimTypes.Email),
+        var email = principal.FindFirstValue(ClaimTypes.Email);
+        if (requireEmail)
+        {
+            // Neither a username fallback nor conflicting aliases prove a migration address.
+            var addresses = principal.Claims.Where(c => c.Type is "email" or "emails")
+                .Select(c => c.Value).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (addresses.Length != 1 || !string.Equals(addresses[0], email, StringComparison.OrdinalIgnoreCase))
+                return null;
+        }
+        return new(directory, subject, email,
             !customer && principal.HasClaim("roles", PlatformAuthorization.PlatformOperatorRole),
             DateTimeOffset.FromUnixTimeSeconds(issued), DateTimeOffset.FromUnixTimeSeconds(expires),
             DateTimeOffset.FromUnixTimeSeconds(notBefore));
@@ -95,7 +108,7 @@ internal static class IdentityLinkEndpoints
         if (plan == null) return;
 
         // Only the proof route accepts a pending identity. It never runs as the existing owner.
-        var actor = ReadActor(context.Principal, true);
+        var actor = ReadActor(context.Principal, true, plan.ReplacementEmail != null);
         if (actor != null && subject == plan.CustomerId && actor.Directory == plan.CustomerDirectoryId && InScope(http, plan))
         {
             if (http.GetEndpoint()?.Metadata.GetMetadata<Confirmation>() != null) return;

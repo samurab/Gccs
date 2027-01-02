@@ -5,13 +5,15 @@ using Gccs.Domain.Identity;
 using Gccs.Domain.Tenancy;
 using Gccs.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Gccs.Infrastructure.Identity;
 
 public sealed class EfIdentityLinkStore(GccsDbContext db, IAuditEventWriter audit) : IIdentityLinkStore
 {
     private sealed record Row(Guid CaseId, Guid TenantId, Guid WorkforceDirectoryId, Guid OwnerId,
-        Guid CustomerDirectoryId, Guid CustomerId, Guid ReviewerId, Guid MembershipId, int Step, DateTimeOffset OccurredAt);
+        Guid CustomerDirectoryId, Guid CustomerId, Guid ReviewerId, Guid MembershipId, int Step, DateTimeOffset OccurredAt,
+        string? EmailBinding);
 
     public async Task LockAsync(CancellationToken ct)
     {
@@ -20,20 +22,48 @@ public sealed class EfIdentityLinkStore(GccsDbContext db, IAuditEventWriter audi
         await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(183665112, 2)", ct);
     }
 
+    public async Task<bool> TryLockEmailChangeAsync(CancellationToken ct)
+    {
+        // Prevent a new conflicting address, membership or invitation between the last
+        // eligibility check and commit. Never queue behind unrelated tenant writes.
+        var tx = db.Database.CurrentTransaction ?? throw new InvalidOperationException("A transaction is required.");
+        const string point = "email_eligibility";
+        await tx.CreateSavepointAsync(point, ct);
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync("""
+                LOCK TABLE gccs.tenants, gccs.users, gccs.tenant_memberships, gccs.tenant_invitations
+                    IN SHARE ROW EXCLUSIVE MODE NOWAIT
+                """, ct);
+            await tx.ReleaseSavepointAsync(point, ct);
+            return true;
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.LockNotAvailable)
+        {
+            await tx.RollbackToSavepointAsync(point, ct);
+            return false;
+        }
+    }
+
     public async Task<IReadOnlyList<LinkEvent>> HistoryAsync(IdentityLinkPlan plan, CancellationToken ct)
     {
         var rows = await db.Database.SqlQuery<Row>($"""
             SELECT case_id AS "CaseId", tenant_id AS "TenantId", workforce_directory_id AS "WorkforceDirectoryId",
                    owner_id AS "OwnerId", customer_directory_id AS "CustomerDirectoryId", customer_id AS "CustomerId",
-                   reviewer_id AS "ReviewerId", membership_id AS "MembershipId", step AS "Step", occurred_at AS "OccurredAt"
+                   reviewer_id AS "ReviewerId", membership_id AS "MembershipId", step AS "Step", occurred_at AS "OccurredAt",
+                   email_change_binding AS "EmailBinding"
             FROM gccs.identity_link_events WHERE case_id = {plan.CaseId} ORDER BY step
             """).ToListAsync(ct);
         return rows.Select(r => new LinkEvent(new(r.CaseId, r.TenantId, r.WorkforceDirectoryId, r.OwnerId,
-            r.CustomerDirectoryId, r.CustomerId, r.ReviewerId), r.MembershipId, (LinkStep)r.Step, r.OccurredAt)).ToArray();
+            r.CustomerDirectoryId, r.CustomerId, r.ReviewerId)
+            { OriginalEmail = plan.OriginalEmail, ReplacementEmail = plan.ReplacementEmail },
+            r.MembershipId, (LinkStep)r.Step, r.OccurredAt, r.EmailBinding)).ToArray();
     }
 
-    public async Task<Guid?> EligibleMembershipAsync(IdentityLinkPlan plan, string? email, CancellationToken ct)
+    public async Task<Guid?> EligibleMembershipAsync(IdentityLinkPlan plan, string? email, CancellationToken ct,
+        bool resolving = false)
     {
+        if (!plan.Valid) return null;
         // A second membership would broaden the recovered identity's workspace list.
         var member = await db.TenantMemberships.AsNoTracking()
             .Where(m => m.UserId == plan.OwnerId && m.TenantId == plan.TenantId &&
@@ -43,8 +73,19 @@ public sealed class EfIdentityLinkStore(GccsDbContext db, IAuditEventWriter audi
                 !db.TenantMemberships.Any(other => other.UserId == m.UserId && other.Id != m.Id) &&
                 !db.Users.Any(u => u.Id == plan.CustomerId))
             .Select(m => new { m.Id, m.User!.Email }).SingleOrDefaultAsync(ct);
-        if (member is null || (email != null && !string.Equals(email, member.Email, StringComparison.OrdinalIgnoreCase)))
+        if (member is null || (email != null && !string.Equals(email,
+                plan.ReplacementEmail ?? member.Email, StringComparison.OrdinalIgnoreCase)))
             return null;
+
+        if (plan.ReplacementEmail is { } target)
+        {
+            var expected = resolving ? target : plan.OriginalEmail;
+            if (!string.Equals(member.Email, expected, StringComparison.OrdinalIgnoreCase)) return null;
+            if (!resolving && (
+                await db.Users.AnyAsync(u => u.Id != plan.OwnerId && u.Email.Trim().ToLower() == target, ct)
+                || await db.TenantInvitations.AnyAsync(i => i.Status == TenantInvitationStatus.Pending &&
+                    i.Email.Trim().ToLower() == target, ct))) return null;
+        }
 
         // Prevent overlapping approvals even during a rolling configuration change.
         var unavailable = await db.Database.SqlQuery<bool>($"""
@@ -67,12 +108,20 @@ public sealed class EfIdentityLinkStore(GccsDbContext db, IAuditEventWriter audi
     {
         var p = entry.Plan;
         if (db.Database.CurrentTransaction is null) throw new InvalidOperationException("Recovery requires a transaction.");
+        if (entry.Step == LinkStep.Approved && p.ReplacementEmail is { } target)
+        {
+            var changed = await db.Users
+                .Where(u => u.Id == p.OwnerId && u.TenantId == p.TenantId && u.Email.ToLower() == p.OriginalEmail)
+                .ExecuteUpdateAsync(set => set.SetProperty(u => u.Email, target)
+                    .SetProperty(u => u.UpdatedAt, entry.At).SetProperty(u => u.UpdatedByUserId, actorId), ct);
+            if (changed != 1) throw new InvalidOperationException("Owner migration eligibility changed.");
+        }
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO gccs.identity_link_events
               (case_id, tenant_id, membership_id, workforce_directory_id, owner_id, customer_directory_id,
-               customer_id, reviewer_id, step, actor_id, occurred_at)
+               customer_id, reviewer_id, step, actor_id, occurred_at, email_change_binding)
             VALUES ({p.CaseId}, {p.TenantId}, {entry.MembershipId}, {p.WorkforceDirectoryId}, {p.OwnerId},
-                    {p.CustomerDirectoryId}, {p.CustomerId}, {p.ReviewerId}, {(int)entry.Step}, {actorId}, {entry.At})
+                    {p.CustomerDirectoryId}, {p.CustomerId}, {p.ReviewerId}, {(int)entry.Step}, {actorId}, {entry.At}, {entry.EmailBinding})
             """, ct);
         var action = entry.Step switch
         {
@@ -80,10 +129,12 @@ public sealed class EfIdentityLinkStore(GccsDbContext db, IAuditEventWriter audi
             LinkStep.Revoked => AuditAction.PermissionChanged,
             _ => AuditAction.Created
         };
+        var migration = p.ReplacementEmail != null;
+        var summary = migration ? $"Owner email migration {entry.Step}." : $"Customer identity link {entry.Step}.";
         await audit.WriteAsync(p.TenantId, actorId, action, "IdentityLink", p.CaseId.ToString(),
-            $"Customer identity link {entry.Step}.", new Dictionary<string, string>
+            summary, new Dictionary<string, string>
             {
-                ["eventType"] = $"IdentityLink{entry.Step}",
+                ["eventType"] = migration ? $"owner-email-migration-{entry.Step}" : $"IdentityLink{entry.Step}",
                 ["identityPlane"] = entry.Step == LinkStep.Confirmed ? "customer" : "workforce"
             }, ct);
     }
