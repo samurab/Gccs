@@ -111,7 +111,7 @@ public sealed class IdentityLinkTests
     private readonly SymmetricSecurityKey key = new(RandomNumberGenerator.GetBytes(32)) { KeyId = "test" };
 
     private string Token(Guid subject, bool customer = false, bool reviewer = false, string? email = Email,
-        Guid? directory = null, int age = 0, string? scope = null, bool expired = false, string? alias = null)
+        Guid? directory = null, int age = 0, string? scope = null, bool expired = false, string? alias = null, bool mfa = false)
     {
         var plane = customer ? "customer" : "workforce";
         var claims = new Dictionary<string, object>
@@ -120,6 +120,7 @@ public sealed class IdentityLinkTests
             ["tid"] = (directory ?? (customer ? plan.CustomerDirectoryId : plan.WorkforceDirectoryId)).ToString(),
             ["scp"] = scope ?? (customer ? "access_as_customer" : "access_as_user")
         };
+        if (mfa) claims["amr"] = new[] { "mfa" };
         if (reviewer) claims["roles"] = PlatformAuthorization.PlatformOperatorRole;
         if (email != null) claims["email"] = email;
         if (alias != null) claims["emails"] = alias;
@@ -229,14 +230,82 @@ public sealed class IdentityLinkTests
         Assert.Equal(Email, (await db.Users.AsNoTracking().SingleAsync()).Email);
     }
 
-    private async Task RunCaseAsync(bool addSecondMembership, bool migrate = false)
+    [Fact]
+    public void Single_operator_cannot_change_an_address_extend_a_window_or_reuse_a_decision()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var policy = new SingleOperatorPolicy(Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
+            "security@example.invalid", Email, now, now.AddMinutes(15));
+        var single = plan with { ReviewerId = plan.OwnerId, SingleOperator = policy };
+        Assert.True(single.Valid);
+        Assert.False((single with { OriginalEmail = Email, ReplacementEmail = Target }).Valid);
+        Assert.False((single with { ReviewerId = plan.ReviewerId }).Valid);
+        Assert.False((policy with { AlertEmail = Email }).Valid);
+        Assert.False((policy with { PublicKey = new string('?', 124) }).Valid);
+        Assert.False((policy with { EndsAt = now.AddMinutes(31) }).Valid);
+        Assert.False(IdentityLink.CanAppend(single, [], LinkStep.Requested, now.AddTicks(-1)));
+        Assert.False(IdentityLink.CanAppend(single, [], LinkStep.Requested, policy.EndsAt));
+        var request = new LinkEvent(single, membership, LinkStep.Requested, now, null, policy.Binding);
+        var confirmation = request with { Step = LinkStep.Confirmed, Nonce = new string('A', 64) };
+        var changed = single with { SingleOperator = policy with { EndsAt = now.AddMinutes(20) } };
+        Assert.False(IdentityLink.CanAppend(changed, [request, confirmation], LinkStep.Approved, now));
+        Assert.False(IdentityLink.CanAppend(single, [request, confirmation], LinkStep.Approved, policy.EndsAt));
+        Assert.True(IdentityLink.CanAppend(single, [request, confirmation], LinkStep.Revoked, policy.EndsAt));
+        var proof = Convert.ToBase64String(key.SignData(System.Text.Encoding.UTF8.GetBytes(
+            policy.Challenge(confirmation)), HashAlgorithmName.SHA256));
+        Assert.True(policy.Verify(confirmation, proof));
+        Assert.False(policy.Verify(confirmation with { MembershipId = Guid.NewGuid() }, proof));
+        Assert.False(policy.Verify(confirmation with { Plan = single with { TenantId = Guid.NewGuid() } }, proof));
+        Assert.False(policy.Verify(confirmation with { Nonce = new string('B', 64) }, proof));
+        Assert.False(policy.Verify(confirmation, new string('?', 88)));
+    }
+
+    private sealed class NoticeSender : IRecoveryNoticeSender
+    {
+        public bool Fail { get; set; }
+        public List<LinkStep> Sent { get; } = [];
+        public Task SendAsync(string recipient, LinkStep step, CancellationToken ct)
+        {
+            Assert.Equal("security@example.invalid", recipient);
+            if (Fail) throw new InvalidOperationException("Synthetic send failure");
+            Sent.Add(step);
+            return Task.CompletedTask;
+        }
+    }
+
+    [PostgresFact]
+    [Trait("Category", "PostgresIntegration")]
+    public Task Single_operator_requires_mfa_fresh_customer_notice_and_case_bound_key() =>
+        RunCaseAsync(false, solo: true);
+
+    private async Task RunCaseAsync(bool addSecondMembership, bool migrate = false, bool solo = false)
     {
         var plan = migrate ? this.plan with { OriginalEmail = Email, ReplacementEmail = Target } : this.plan;
+        using var signingKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        if (solo)
+        {
+            plan = plan with { ReviewerId = plan.OwnerId, SingleOperator = new(
+                Convert.ToBase64String(signingKey.ExportSubjectPublicKeyInfo()), "security@example.invalid", Email,
+                now.AddMinutes(-2), now.AddMinutes(20)) };
+        }
         var customerEmail = plan.ReplacementEmail ?? Email;
         var connection = await PostgresTestDatabase.CreateIsolatedAsync();
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         Configure(builder, plan);
+        if (plan.SingleOperator is { } policy)
+        {
+            const string prefix = "Authentication:IdentityLinks:0:SingleOperator:";
+            builder.Configuration[prefix + "PublicKey"] = policy.PublicKey;
+            builder.Configuration[prefix + "AlertEmail"] = policy.AlertEmail;
+            builder.Configuration[prefix + "OwnerEmail"] = policy.OwnerEmail;
+            builder.Configuration[prefix + "StartsAt"] = policy.StartsAt.ToString("O");
+            builder.Configuration[prefix + "EndsAt"] = policy.EndsAt.ToString("O");
+            builder.Configuration["InvitationDelivery:Enabled"] = "true";
+            Assert.Throws<InvalidOperationException>(() =>
+                builder.Services.AddIdentityLinks(builder.Configuration, false, builder.Environment));
+            builder.Configuration["Security:SingleOperatorRecovery:Enabled"] = "true";
+        }
         var services = builder.Services;
         var clock = new Clock(now);
         services.AddSingleton<TimeProvider>(clock);
@@ -248,6 +317,8 @@ public sealed class IdentityLinkTests
         services.AddScoped<TenantWorkspaceSelectionService>();
         services.AddScoped<IIdentityLinkStore, EfIdentityLinkStore>();
         services.AddGccsApiSecurity(builder.Configuration, builder.Environment);
+        var notices = new NoticeSender();
+        services.AddSingleton<IRecoveryNoticeSender>(notices);
         foreach (var plane in new[] { "customer", "workforce" })
         {
             var scheme = plane == "customer" ? ApiSecurityExtensions.CustomerJwtAuthenticationScheme
@@ -301,7 +372,7 @@ public sealed class IdentityLinkTests
         var failing = new IdentityLinkService(new EfIdentityLinkStore(db, new FailAudit()),
             fixture.ServiceProvider.GetRequiredService<IApplicationTransaction>(), clock);
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => failing.ChangeAsync(plan,
-            new(plan.WorkforceDirectoryId, plan.OwnerId, Email, false, now, now.AddMinutes(5), now), LinkStep.Requested, default));
+            new(plan.WorkforceDirectoryId, plan.OwnerId, Email, solo, now, now.AddMinutes(5), now, solo), LinkStep.Requested, default));
         Assert.Equal("Synthetic audit failure", failure.Message);
         Assert.Empty(await store.HistoryAsync(plan, default));
         var otherUserId = Guid.NewGuid();
@@ -316,6 +387,8 @@ public sealed class IdentityLinkTests
         await app.StartAsync();
         using var client = app.GetTestClient();
 
+        string? signature = null;
+        string? challenge = null;
         async Task<HttpStatusCode> Send(string operation, string token, Guid? tenant = null,
             bool legacyBody = false)
         {
@@ -325,10 +398,14 @@ public sealed class IdentityLinkTests
             using var request = new HttpRequestMessage(probe ? HttpMethod.Get : HttpMethod.Post, path);
             request.Headers.Authorization = new("Bearer", token);
             request.Headers.Add(ApiSecurityExtensions.TenantSelectionHeader, (tenant ?? plan.TenantId).ToString());
-            if (!probe) request.Content = migrate && !legacyBody && operation != "revoke"
+            if (!probe) request.Content = solo && !legacyBody
+                ? JsonContent.Create(new { plan.CaseId, singleOperator = true, signature })
+                : migrate && !legacyBody && operation != "revoke"
                 ? JsonContent.Create(new { plan.CaseId, confirmEmailMigration = true })
                 : JsonContent.Create(new { plan.CaseId });
             using var response = await client.SendAsync(request);
+            if (response.StatusCode == HttpStatusCode.OK && operation == "challenge")
+                challenge = (await response.Content.ReadFromJsonAsync<Dictionary<string, string>>())!["challenge"];
             if (response.StatusCode == HttpStatusCode.OK && probe)
                 Assert.Equal($"{plan.OwnerId}/{plan.CustomerId}/{RoleCatalog.Owner}", await response.Content.ReadAsStringAsync());
             return response.StatusCode;
@@ -342,6 +419,64 @@ public sealed class IdentityLinkTests
         var events = db.AuditLogEntries.AsNoTracking()
             .Where(a => a.TenantId == plan.TenantId && a.Id != previousAuditId);
         Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", customer));
+        if (plan.SingleOperator is { } single)
+        {
+            var strong = Token(plan.OwnerId, reviewer: true, age: 3, mfa: true);
+            Assert.Equal(HttpStatusCode.NotFound, await Send("request", strong, legacyBody: true));
+            Assert.Equal(HttpStatusCode.NotFound, await Send("request", strong, otherTenantId));
+            Assert.Equal(HttpStatusCode.NotFound, await Send("request", reviewer));
+            Assert.Equal(HttpStatusCode.NotFound, await Send("request", Token(plan.OwnerId, age: 3, mfa: true)));
+            Assert.Equal(HttpStatusCode.NoContent, await Send("request", strong));
+            Assert.Equal(HttpStatusCode.NotFound, await Send("confirm", customer));
+            clock.Now = now.AddSeconds(90);
+            var confirmationToken = Token(plan.CustomerId, true, age: 1);
+            Assert.Equal(HttpStatusCode.NotFound, await Send("confirm", Token(plan.CustomerId, true, email: Target, age: 1)));
+            Assert.Equal(HttpStatusCode.NoContent, await Send("confirm", confirmationToken));
+            Assert.Equal(HttpStatusCode.NotFound, await Send("challenge", strong));
+            var delivery = fixture.ServiceProvider.GetRequiredService<RecoveryNoticeDelivery>();
+            notices.Fail = true;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => delivery.DeliverAsync(plan, default));
+            Assert.False(await store.NoticeSentAsync(plan.CaseId, LinkStep.Requested, default));
+            notices.Fail = false;
+            await delivery.DeliverAsync(plan, default);
+            await delivery.DeliverAsync(plan, default);
+            Assert.Equal(HttpStatusCode.NotFound, await Send("challenge", reviewer));
+            Assert.Equal(HttpStatusCode.OK, await Send("challenge", strong));
+            Assert.NotNull(challenge);
+            string Sign(string value) => Convert.ToBase64String(signingKey.SignData(
+                System.Text.Encoding.UTF8.GetBytes(value), HashAlgorithmName.SHA256));
+            signature = Sign(challenge + "altered");
+            Assert.Equal(HttpStatusCode.NotFound, await Send("approve", strong));
+            signature = Sign(challenge);
+            Assert.Equal(HttpStatusCode.NotFound, await Send("approve", reviewer));
+            Assert.Equal(HttpStatusCode.NotFound, await Send("approve", strong, otherTenantId));
+            Assert.Equal(2, await events.CountAsync());
+            var actor = new LinkActor(plan.WorkforceDirectoryId, plan.OwnerId, Email, true,
+                now, now.AddMinutes(5), now, true);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                failing.ChangeAsync(plan, actor, LinkStep.Approved, default, signature));
+            Assert.Equal(2, (await store.HistoryAsync(plan, default)).Count);
+            var approvals = await Task.WhenAll(Send("approve", strong), Send("approve", strong));
+            Assert.Contains(HttpStatusCode.NoContent, approvals);
+            Assert.Contains(HttpStatusCode.NotFound, approvals);
+            Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", confirmationToken));
+            var activated = Token(plan.CustomerId, true);
+            clock.Now = now.AddMinutes(3);
+            Assert.Equal(HttpStatusCode.OK, await Send("probe", activated));
+            Assert.Null(await store.EligibleMembershipAsync(this.plan with { CaseId = Guid.NewGuid() }, Email, default));
+            Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", activated, otherTenantId));
+            Assert.Equal(Email, await StoredEmail());
+            Assert.Equal(HttpStatusCode.NoContent, await Send("revoke", Token(plan.OwnerId)));
+            Assert.Equal(HttpStatusCode.Unauthorized, await Send("probe", activated));
+            await delivery.DeliverAsync(plan, default);
+            await delivery.DeliverAsync(plan, default);
+            Assert.Equal(new[] { LinkStep.Requested, LinkStep.Confirmed, LinkStep.Approved, LinkStep.Revoked }, notices.Sent);
+            Assert.Equal(4, await events.CountAsync());
+            Assert.False(single.Open(single.EndsAt));
+            await Assert.ThrowsAsync<Npgsql.PostgresException>(() =>
+                db.Database.ExecuteSqlRawAsync("DELETE FROM gccs.single_owner_events WHERE false"));
+            return;
+        }
         Assert.Equal(HttpStatusCode.NotFound, await Send("request", reviewer));
         Assert.Equal(HttpStatusCode.NotFound, await Send("request", Token(plan.OwnerId, age: 20)));
         Assert.Equal(HttpStatusCode.NotFound, await Send("request", owner, Guid.NewGuid()));

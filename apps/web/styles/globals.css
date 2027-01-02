@@ -9084,3 +9084,12 @@ padding-bottom: 8px;}
     width: 100%;
   }
 }
+
+.owner-recovery label, .owner-recovery [role="status"] { display: block; margin-top: 16px; }
+.owner-recovery input, .owner-recovery textarea {
+  display: block; width: 100%; margin-top: 6px; padding: 10px; font: inherit;
+  border: 1px solid #718096; border-radius: 6px; box-sizing: border-box;
+}
+.owner-recovery textarea { min-height: 100px; font: 0.875rem monospace; }
+.owner-recovery .auth-action { display: block; width: 100%; margin-top: 12px; }
+.owner-recovery .auth-action:disabled { opacity: 0.55; cursor: default; }

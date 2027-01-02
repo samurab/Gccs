@@ -137,7 +137,7 @@ export function accountBelongsToActivePlane(account: AccountInfo): boolean {
   );
 }
 
-export async function getFreshAccessToken(): Promise<string | null> {
+export async function getFreshAccessToken(forceRefresh = false): Promise<string | null> {
   const requestedGeneration = authenticationSessionGeneration;
   if (isEndingAuthenticationSession) {
     clearStoredAccessToken();
@@ -167,7 +167,7 @@ export async function getFreshAccessToken(): Promise<string | null> {
   msalInstance.setActiveAccount(account);
 
   try {
-    const tokenResult = await msalInstance.acquireTokenSilent({ ...apiTokenRequest, account });
+    const tokenResult = await msalInstance.acquireTokenSilent({ ...apiTokenRequest, account, ...(forceRefresh ? { forceRefresh: true } : {}) });
     if (requestedGeneration !== authenticationSessionGeneration || isEndingAuthenticationSession) {
       clearStoredAccessToken();
       return null;
