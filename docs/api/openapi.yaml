@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: FeDril API
-  version: 1.2.0
+  version: 1.2.1
   summary: Government Contractor Compliance SaaS API
   description: >
     API specification for the FeDril MVP. FeDril is a No-CUI compliance management
